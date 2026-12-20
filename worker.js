@@ -31,8 +31,12 @@ export default {
       const u = (parts, path) => "https://" + parts.join(".") + "/" + path;
 
       const [
-        bybitSpot, bybitFut, okxSpot, okxFut,
-        kucoinSpot, gateSpot, mexcSpot, bitgetSpot,
+        bybitSpot, bybitFut,
+        okxSpot, okxFut,
+        kucoinSpot, kucoinFut,
+        gateSpot, gateFut,
+        mexcSpot, mexcFut,
+        bitgetSpot, bitgetFut,
         hyperliquidMeta, dexRes
       ] = await Promise.allSettled([
         fetch(u(["api", "bybit", "com"], "v5/market/tickers?category=spot")).then(r => r.json()),
@@ -40,9 +44,13 @@ export default {
         fetch(u(["www", "okx", "com"], "api/v5/market/tickers?instType=SPOT")).then(r => r.json()),
         fetch(u(["www", "okx", "com"], "api/v5/market/tickers?instType=SWAP")).then(r => r.json()),
         fetch(u(["api", "kucoin", "com"], "api/v1/market/allTickers")).then(r => r.json()),
+        fetch(u(["api-futures", "kucoin", "com"], "api/v1/contracts/active")).then(r => r.json()),
         fetch(u(["api", "gateio", "ws"], "api/v4/spot/tickers")).then(r => r.json()),
+        fetch(u(["api", "gateio", "ws"], "api/v4/futures/usdt/tickers")).then(r => r.json()),
         fetch(u(["api", "mexc", "com"], "api/v3/ticker/bookTicker")).then(r => r.json()),
+        fetch(u(["contract", "mexc", "com"], "api/v1/contract/ticker")).then(r => r.json()),
         fetch(u(["api", "bitget", "com"], "api/v2/spot/market/tickers")).then(r => r.json()),
+        fetch(u(["api", "bitget", "com"], "api/v2/mix/market/tickers?productType=USDT-FUTURES")).then(r => r.json()),
         fetch(u(["api", "hyperliquid", "xyz"], "info"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -82,9 +90,19 @@ export default {
           if (i.symbol.endsWith("-USDT")) add(i.symbol.replace("-USDT", ""), "cex", "KuCoin Spot", i.buy, i.sell);
         });
       }
+      if (kucoinFut.status === "fulfilled" && Array.isArray(kucoinFut.value?.data)) {
+        kucoinFut.value.data.forEach(i => {
+          if (i.symbol.endsWith("USDTM")) add(i.symbol.replace("USDTM", ""), "fut", "KuCoin Perp", i.bestBidPrice || i.markPrice, i.bestAskPrice || i.markPrice);
+        });
+      }
       if (gateSpot.status === "fulfilled" && Array.isArray(gateSpot.value)) {
         gateSpot.value.forEach(i => {
           if (i.currency_pair.endsWith("_USDT")) add(i.currency_pair.replace("_USDT", ""), "cex", "Gate.io Spot", i.highest_bid, i.lowest_ask);
+        });
+      }
+      if (gateFut.status === "fulfilled" && Array.isArray(gateFut.value)) {
+        gateFut.value.forEach(i => {
+          if (i.contract.endsWith("_USDT")) add(i.contract.replace("_USDT", ""), "fut", "Gate.io Perp", i.highest_bid || i.last, i.lowest_ask || i.last);
         });
       }
       if (mexcSpot.status === "fulfilled" && Array.isArray(mexcSpot.value)) {
@@ -92,9 +110,19 @@ export default {
           if (i.symbol.endsWith("USDT")) add(i.symbol.slice(0, -4), "cex", "MEXC Spot", i.bidPrice, i.askPrice);
         });
       }
+      if (mexcFut.status === "fulfilled" && Array.isArray(mexcFut.value?.data)) {
+        mexcFut.value.data.forEach(i => {
+          if (i.symbol.endsWith("_USDT")) add(i.symbol.replace("_USDT", ""), "fut", "MEXC Perp", i.bid1 || i.lastPrice, i.ask1 || i.lastPrice);
+        });
+      }
       if (bitgetSpot.status === "fulfilled" && Array.isArray(bitgetSpot.value?.data)) {
         bitgetSpot.value.data.forEach(i => {
           if (i.symbol.endsWith("USDT")) add(i.symbol.slice(0, -4), "cex", "Bitget Spot", i.bidPr, i.askPr);
+        });
+      }
+      if (bitgetFut.status === "fulfilled" && Array.isArray(bitgetFut.value?.data)) {
+        bitgetFut.value.data.forEach(i => {
+          if (i.symbol.endsWith("USDT")) add(i.symbol.slice(0, -4), "fut", "Bitget Perp", i.bidPr || i.lastPr, i.askPr || i.lastPr);
         });
       }
       if (hyperliquidMeta.status === "fulfilled" && hyperliquidMeta.value) {
@@ -141,7 +169,7 @@ export default {
       return new Response(JSON.stringify({
         updatedAt: Date.now(),
         count: opportunities.length,
-        data: opportunities.slice(0, 100)
+        data: opportunities.slice(0, 150)
       }), { headers: corsHeaders });
     } catch (err) {
       return new Response(JSON.stringify({ error: err.message }), { status: 500, headers: corsHeaders });
