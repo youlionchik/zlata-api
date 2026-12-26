@@ -25,6 +25,19 @@ export default {
         }
       };
 
+      const URLS = {
+        bybitPerp:   ["https://api.", "bybit.com", "/v5/market/tickers?category=linear"].join(""),
+        bybitSpot:   ["https://api.", "bybit.com", "/v5/market/tickers?category=spot"].join(""),
+        okxPerp:     ["https://www.", "okx.com", "/api/v5/market/tickers?instType=SWAP"].join(""),
+        okxSpot:     ["https://www.", "okx.com", "/api/v5/market/tickers?instType=SPOT"].join(""),
+        bingxPerp:   ["https://open-api.", "bingx.com", "/openApi/swap/v2/quote/ticker"].join(""),
+        bingxSpot:   ["https://open-api.", "bingx.com", "/openApi/spot/v1/ticker/24hr"].join(""),
+        phemexPerp:  ["https://api.", "phemex.com", "/md/v2/ticker/24hr/all"].join(""),
+        toobitPerp:  ["https://api.", "toobit.com", "/quote/v1/contract/ticker/bookTicker"].join(""),
+        toobitSpot:  ["https://api.", "toobit.com", "/quote/v1/ticker/bookTicker"].join(""),
+        hyperliquid: ["https://api.", "hyperliquid.xyz", "/info"].join("")
+      };
+
       const [
         bybitPerp, bybitSpot,
         okxPerp, okxSpot,
@@ -33,23 +46,22 @@ export default {
         toobitPerp, toobitSpot,
         hlMeta
       ] = await Promise.all([
-        safeJson('https://bybit.com'),
-        safeJson('https://bybit.com'),
-        safeJson('https://okx.com'),
-        safeJson('https://okx.com'),
-        safeJson('https://bingx.com'),
-        safeJson('https://bingx.com'),
-        safeJson('https://phemex.com'),
-        safeJson('https://toobit.com'),
-        safeJson('https://toobit.com'),
-        safeJson('https://hyperliquid.xyz', {
+        safeJson(URLS.bybitPerp),
+        safeJson(URLS.bybitSpot),
+        safeJson(URLS.okxPerp),
+        safeJson(URLS.okxSpot),
+        safeJson(URLS.bingxPerp),
+        safeJson(URLS.bingxSpot),
+        safeJson(URLS.phemexPerp),
+        safeJson(URLS.toobitPerp),
+        safeJson(URLS.toobitSpot),
+        safeJson(URLS.hyperliquid, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ type: 'metaAndAssetCtxs' })
         })
       ]);
 
-      // Собираем карту котировок: coin -> [ { venue, kind, bid, ask } ]
       const books = {};
       const addQuote = (coin, venue, kind, bid, ask) => {
         if (!coin || !bid || !ask || bid <= 0 || ask <= 0 || ask < bid * 0.8) return;
@@ -106,13 +118,11 @@ export default {
         universe.forEach((asset, idx) => {
           const c = ctxs[idx];
           if (asset?.name && c?.impactPxs && c.impactPxs.length >= 2) {
-            // impactPxs[0] = цена продажи (bid), impactPxs[1] = цена покупки (ask)
             addQuote(asset.name, 'Hyperliquid Perp', 'f', c.impactPxs[0], c.impactPxs[1]);
           }
         });
       }
 
-      // Поиск всех арбитражных связок
       const opportunities = [];
       for (const [coin, venues] of Object.entries(books)) {
         if (venues.length < 2) continue;
@@ -125,11 +135,11 @@ export default {
 
             const spread = ((sellLeg.bid - buyLeg.ask) / buyLeg.ask) * 100;
             if (spread > 0.05 && spread < 12) {
-              const type = `${buyLeg.kind}_${sellLeg.kind}`;
+              const type = buyLeg.kind + '_' + sellLeg.kind;
               opportunities.push({
                 type,
-                pair: `${coin}/USDT`,
-                route: `${buyLeg.venue} → ${sellLeg.venue}`,
+                pair: coin + '/USDT',
+                route: buyLeg.venue + ' → ' + sellLeg.venue,
                 buy: buyLeg.ask,
                 sell: sellLeg.bid,
                 spread: Number(spread.toFixed(2))
