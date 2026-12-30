@@ -274,7 +274,7 @@ async function scanLocalSpreads() {
           const vol = Number(t.quoteVolume || 0);
           if (ask <= 0 || bid <= 0) continue;
           // Фильтр средней ликвидности: от $1,000,000 суточного оборота
-          if (vol > 0 && vol < 1000000) continue;
+          if (vol > 0 && vol < 300000) continue;
 
           if (!priceMap[normPair]) priceMap[normPair] = [];
           priceMap[normPair].push({ market: marketName, ask, bid });
@@ -297,7 +297,7 @@ async function scanLocalSpreads() {
         if (!buyLeg.market.includes('Perp') || !sellLeg.market.includes('Perp')) continue;
 
         const spreadPct = ((sellLeg.bid - buyLeg.ask) / buyLeg.ask) * 100;
-                if (spreadPct >= 0.60 && spreadPct <= 10.0) {
+                if (spreadPct >= 0.25 && spreadPct <= 10.0) {
 
 
 const bPerp = buyLeg.market.includes('Perp');
