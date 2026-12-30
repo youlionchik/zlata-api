@@ -662,8 +662,10 @@ app.post('/api/bot/config', (req, res) => {
     incoming.tradeSizePct = 15;
   }
   botConfig = { ...botConfig, ...incoming };
-  res.json({ ok: true, config: botConfig });
+  const connected = [...new Set(Object.keys(exchanges).map(k => k.split(' ')[0]))];
+  res.json({ ok: true, config: botConfig, exchanges: connected, activePositionsCount: activePositions.length });
 });
+
 
 // Отдача логов, статистики, открытых позиций и локальных связок
 app.get('/api/bot/status', (req, res) => {
