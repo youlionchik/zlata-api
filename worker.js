@@ -389,7 +389,7 @@ const realizedNetPnl = pnlLeg1 + pnlLeg2 - pos.entryFeesUsd - exitFeesUsd;
 pos.currentSpreadPct = Number(currentSpreadPct.toFixed(3));
 pos.unrealizedPnl = Number(realizedNetPnl.toFixed(3));
 const targetProfit = Number(botConfig.minProfitUsd || 0.05);
-const maxMins = Number(botConfig.maxHoldMinutes || 15);
+const maxMins = Number(botConfig.maxHoldMinutes || 90);
 const isProfitReached = realizedNetPnl >= targetProfit;
 const isTimedOut = holdMinutes >= maxMins;
 if (!forceCloseAll && !isProfitReached && !isTimedOut) {
@@ -400,7 +400,7 @@ const exitReason = forceCloseAll
 ? 'Ручное принудительное закрытие'
 : isProfitReached
 ? 'Чистый профит +' + realizedNetPnl.toFixed(2) + ' USD за ' + holdSeconds + 'с (спред ' + currentSpreadPct.toFixed(3) + '%)'
-: 'Тайм-аут 15 мин (' + holdMinutes.toFixed(1) + ' мин) — освобождение маржи';
+: 'Тайм-аут 90 мин (' + holdMinutes.toFixed(1) + ' мин) — освобождение маржи';
 if (pos.dryRun) {
 if (realizedNetPnl >= 0) stats.wins++;
 else stats.aborts++;
@@ -454,7 +454,7 @@ if (Object.keys(exchanges).length < 2) {
 addLog('ОЖИДАНИЕ', 'Заполните API-ключи минимум для 2 бирж в .env (нужно для чтения стаканов).');
 return;
 }
-if (activePositions.length >= Number(botConfig.maxOpenPositions || 20)) {
+if (activePositions.length >= Number(botConfig.maxOpenPositions || 10)) {
 return;
 }
 isRunningCycle = true;
@@ -598,7 +598,7 @@ unrealizedPnl: Number((-entryFeesUsd).toFixed(3)),
 openedAt: Date.now()
 });
 savePositions();
-addLog('ВХОД (ТЕСТ)', target.pair + ' (' + target.route + ') | Спред: +' + realSpreadPct.toFixed(2) + '% | Ожид. профит: +' + expectedNetProfitUsd.toFixed(2) + ' USD | Таймер выхода: 15 мин');
+addLog('ВХОД (ТЕСТ)', target.pair + ' (' + target.route + ') | Спред: +' + realSpreadPct.toFixed(2) + '% | Ожид. профит: +' + expectedNetProfitUsd.toFixed(2) + ' USD | Таймер выхода: 90 мин');
 isRunningCycle = false;
 return;
 }
@@ -636,7 +636,7 @@ unrealizedPnl: Number((-entryFeesUsd).toFixed(3)),
 openedAt: Date.now()
 });
 savePositions();
-addLog('ВХОД УСПЕШЕН', target.pair + ' открыт! Цель: выход в плюс или стоп по времени через 15 мин.');
+addLog('ВХОД УСПЕШЕН', target.pair + ' открыт! Цель: выход в плюс или стоп по времени через 90 мин.');
 } else {
 stats.aborts++;
 addLog('ОШИБКА', 'Обе площадки отклонили ордер (проверьте баланс маржи или права API-ключей).');
@@ -730,5 +730,5 @@ res.json({ ok: true, dryRun: botConfig.dryRun, balances, paperBalances });
 app.listen(process.env.PORT || 3001, () => {
 const port = process.env.PORT || 3001;
 const activeMarkets = Object.keys(exchanges).join(', ') || 'нет';
-addLog('СИСТЕМА', 'Торговое ядро ZLATA (15-мин оборот + Ликвидность от $1M) запущено на порту ' + port + '. Активные рынки: ' + activeMarkets);
+addLog('СИСТЕМА', 'Торговое ядро ZLATA (90-мин оборот + Ликвидность от $1M) запущено на порту ' + port + '. Активные рынки: ' + activeMarkets);
 });
