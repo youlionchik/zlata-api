@@ -341,15 +341,14 @@ addLog('УСПЕХ ВЫХОДА', pos.pair + ' полностью закрыт! 
 addLog('ВНИМАНИЕ ВЫХОД', pos.pair + ': Одна из ног не закрылась автоматически (' + (close1.reason?.message || close2.reason?.message || 'ошибка API') + '). Проверьте позиции на бирже!');
 remaining.push(pos);
 }
-  } catch (err) {
-    const msg = String(err.message || '');
-    if (msg.includes('Воркер временно вернул HTML') || msg.includes('Unexpected token') || msg.includes('<!DOCTYPE')) {
-      console.warn('[API] Временный HTML-ответ от воркера или биржи, пропускаем цикл...');
-    } else {
-      addLog('СБОЙ', msg);
-    }
-  } finally {
-
+} catch (err) {
+addLog('ОШИБКА МОНИТОРИНГА', pos.pair + ': ' + err.message);
+remaining.push(pos);
+}
+}
+activePositions = remaining;
+savePositions();
+} finally {
 isMonitoringExits = false;
 }
 }
@@ -526,12 +525,13 @@ stats.aborts++;
 addLog('ОШИБКА', 'Обе площадки отклонили ордер (проверьте баланс маржи или права API-ключей).');
 }
 } catch (err) {
-    const msg = String(err.message || '');
-    if (msg.includes('Unexpected token') || msg.includes('<!DOCTYPE') || msg.includes('<html')) {
-      addLog('API БИРЖИ', 'Биржа вернула HTML вместо JSON (временная блокировка или нет пары)');
+        const msg = String(err.message || '');
+    if (msg.includes('Воркер временно вернул HTML') || msg.includes('Unexpected token') || msg.includes('<!DOCTYPE')) {
+      console.warn('[API] Временный HTML-ответ, пропускаем цикл...');
     } else {
       addLog('СБОЙ', msg);
     }
+
 
 } finally {
 isRunningCycle = false;
