@@ -274,7 +274,7 @@ async function scanLocalSpreads() {
           const bid = Number(t.bid || 0);
           const vol = Number(t.quoteVolume || 0);
           if (ask <= 0 || bid <= 0) continue;
-          if (vol > 0 && vol < 500000) continue;
+          if (vol > 0 && vol < 200000) continue;
 
           if (!priceMap[normPair]) priceMap[normPair] = [];
           priceMap[normPair].push({ market: marketName, ask, bid });
@@ -294,11 +294,11 @@ async function scanLocalSpreads() {
         const buyBaseEx = buyLeg.market.split(' ')[0];
         const sellBaseEx = sellLeg.market.split(' ')[0];
         if (buyBaseEx === sellBaseEx) continue;
-        if (!buyLeg.market.includes('Perp') || !sellLeg.market.includes('Perp')) continue;
+        if (!buyLeg.market.includes('Perp') && !sellLeg.market.includes('Perp')) continue;
 
         const spreadPct = ((sellLeg.bid - buyLeg.ask) / buyLeg.ask) * 100;
-        // Оптимальный коридор: перекрывает любые комиссии (0.75%) и без аномалий фандинга (до 2.50%)
-        if (spreadPct >= 0.75 && spreadPct <= 2.50) {
+        // Оптимальный коридор: перекрывает любые комиссии (0.45%) и без аномалий фандинга (до 4.0%)
+        if (spreadPct >= 0.45 && spreadPct <= 4.0) {
 
 
 
@@ -371,9 +371,10 @@ continue;
 }
 try {
 const [book1, book2] = await Promise.all([
-buyEx.fetchOrderBook(pos.buySymbol, 5),
-sellEx.fetchOrderBook(pos.sellSymbol, 5
+  buyEx.fetchOrderBook(pos.buySymbol, 5),
+  sellEx.fetchOrderBook(pos.sellSymbol, 5)
 ]);
+
 const exitBid1 = calcExitVWAPByCoins(book1?.bids || [], pos.coinAmount) || Number(book1?.bids?.[0]?.[0] || 0);
 const exitAsk2 = calcExitVWAPByCoins(book2?.asks || [], pos.coinAmount) || Number(book2?.asks?.[0]?.[0] || 0);
 if (!exitBid1 || !exitAsk2) {
@@ -472,7 +473,7 @@ list = json.data;
 }
 } catch (e) {}
 }
-const minSpread = Number(botConfig.minSpread || 0.75);
+const minSpread = Number(botConfig.minSpread || 0.45);
 const candidates = list.filter(r => {
 const activeFilters = Array.isArray(botConfig.filterType) ? botConfig.filterType : [botConfig.filterType || 'all'];
 const isAllMode = activeFilters.includes('all') || activeFilters.includes('current') || activeFilters.includes('scanner');
