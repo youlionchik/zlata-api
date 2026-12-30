@@ -103,8 +103,8 @@ let botConfig = {
   maxSafeSpreadPct: 1.5,
   maxNegativeFundingPct: -0.15,
   exitSpreadThresholdPct: 0.05,
-  maxOpenPositions: 20,
-  maxHoldMinutes: 15
+  maxOpenPositions: 10,
+  maxHoldMinutes: 90
 };
 
 let paperBalances = {
@@ -289,12 +289,16 @@ async function scanLocalSpreads() {
     for (let i = 0; i < quotes.length; i++) {
       for (let j = 0; j < quotes.length; j++) {
         if (i === j) continue;
-        const buyLeg = quotes[i];
+                const buyLeg = quotes[i];
         const sellLeg = quotes[j];
-        if (buyLeg.market === sellLeg.market) continue;
+        const buyBaseEx = buyLeg.market.split(' ')[0];
+        const sellBaseEx = sellLeg.market.split(' ')[0];
+        if (buyBaseEx === sellBaseEx) continue;
+        if (!buyLeg.market.includes('Perp') || !sellLeg.market.includes('Perp')) continue;
 
         const spreadPct = ((sellLeg.bid - buyLeg.ask) / buyLeg.ask) * 100;
-if (spreadPct >= 0.22 && spreadPct <= 1.50) {
+        if (spreadPct >= 0.60 && spreadPct <= 2.50) {
+
 const bPerp = buyLeg.market.includes('Perp');
 const sPerp = sellLeg.market.includes('Perp');
 let type = 'c_c';
@@ -464,7 +468,7 @@ list = json.data;
 }
 } catch (e) {}
 }
-const minSpread = Number(botConfig.minSpread || 0.22);
+const minSpread = Number(botConfig.minSpread || 0.60);
 const candidates = list.filter(r => {
 const activeFilters = Array.isArray(botConfig.filterType) ? botConfig.filterType : [botConfig.filterType || 'all'];
 const isAllMode = activeFilters.includes('all') || activeFilters.includes('current') || activeFilters.includes('scanner');
@@ -637,15 +641,16 @@ isRunningCycle = false;
 setInterval(executeCycle, 1500);
 // Приём конфигурации с сайта
 app.post('/api/bot/config', (req, res) => {
-const incoming = { ...req.body };
-if (!incoming.tradeSizePct || Number(incoming.tradeSizePct) <= 0) {
-incoming.tradeSizePct = 25;
-}
-botConfig = { ...botConfig, ...incoming };
-const connected = [...new Set(Object.keys(exchanges).map(k => k.split(' ')[0]))];
-addLog('УПРАВЛЕНИЕ', 'Биржи: [' + botConfig.allowedExchanges.join(', ') + '] | Режим: ' + (botConfig.dryRun ? 'ТЕСТ' : 'БОЕВОЙ') + ' | Активных позиций: ' + activePositions.length);
-res.json({ ok: true, config: botConfig, exchanges: connected, activePositionsCount: activePositions.length });
+  const incoming = { ...req.body };
+  delete incoming.maxOpenPositions;
+  delete incoming.maxHoldMinutes;
+  if (!incoming.tradeSizePct || Number(incoming.tradeSizePct) <= 0) {
+    incoming.tradeSizePct = 25;
+  }
+  botConfig = { ...botConfig, ...incoming };
+  res.json({ ok: true, config: botConfig });
 });
+
 // Отдача логов, статистики, открытых позиций и локальных связок
 app.get('/api/bot/status', (req, res) => {
 res.json({
