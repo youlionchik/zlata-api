@@ -103,7 +103,7 @@ let botConfig = {
   maxSafeSpreadPct: 1.5,
   maxNegativeFundingPct: -0.15,
   exitSpreadThresholdPct: 0.05,
-  maxOpenPositions: 4,
+  maxOpenPositions: 20,
   maxHoldMinutes: 15
 };
 
@@ -448,7 +448,7 @@ if (Object.keys(exchanges).length < 2) {
 addLog('ОЖИДАНИЕ', 'Заполните API-ключи минимум для 2 бирж в .env (нужно для чтения стаканов).');
 return;
 }
-if (activePositions.length >= Number(botConfig.maxOpenPositions || 4)) {
+if (activePositions.length >= Number(botConfig.maxOpenPositions || 20)) {
 return;
 }
 isRunningCycle = true;
