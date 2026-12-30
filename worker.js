@@ -276,7 +276,7 @@ async function scanLocalSpreads() {
         if (buyLeg.market === sellLeg.market) continue;
 
         const spreadPct = ((sellLeg.bid - buyLeg.ask) / buyLeg.ask) * 100;
-        if (spreadPct >= 0.20 && spreadPct <= 8.0) {
+        if (spreadPct >= 0.10 && spreadPct <= 8.0) {
           const bPerp = buyLeg.market.includes('Perp');
           const sPerp = sellLeg.market.includes('Perp');
           let type = 'c_c';
@@ -444,7 +444,7 @@ list = json.data;
 if (!list.length) {
 list = await scanLocalSpreads();
 }
-const minSpread = Number(botConfig.minSpread || 0.25);
+const minSpread = Number(botConfig.minSpread || 0.10);
 const candidates = list.filter(r => {
 const activeFilters = Array.isArray(botConfig.filterType) ? botConfig.filterType : [botConfig.filterType || 'all'];
 if (!activeFilters.includes('all') && !activeFilters.includes(r.type)) return false;
