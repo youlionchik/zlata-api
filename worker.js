@@ -100,7 +100,7 @@ let botConfig = {
   tradeSizePct: 25,
   minProfitUsd: 0.10,
   maxSlippagePct: 0.08,
-  maxSafeSpreadPct: 1.5,
+  maxSafeSpreadPct: 10.0,
   maxNegativeFundingPct: -0.15,
   exitSpreadThresholdPct: 0.05,
   maxOpenPositions: 10,
@@ -297,7 +297,8 @@ async function scanLocalSpreads() {
         if (!buyLeg.market.includes('Perp') || !sellLeg.market.includes('Perp')) continue;
 
         const spreadPct = ((sellLeg.bid - buyLeg.ask) / buyLeg.ask) * 100;
-        if (spreadPct >= 0.60 && spreadPct <= 2.50) {
+                if (spreadPct >= 0.60 && spreadPct <= 10.0) {
+
 
 const bPerp = buyLeg.market.includes('Perp');
 const sPerp = sellLeg.market.includes('Perp');
@@ -323,7 +324,8 @@ return results;
 }
 async function checkFundingAndAnomaly(target, buyEx, buyExName, buySymbol, sellEx, sellExName, sellSymbol) {
 const isPerpTrade = buyExName.includes('Perp') || sellExName.includes('Perp');
-const maxSpreadLimit = isPerpTrade ? Number(botConfig.maxSafeSpreadPct || 1.5) : 3.0;
+  const maxSpreadLimit = Number(botConfig.maxSafeSpreadPct || 10.0);
+
 if (Number(target.spread) > maxSpreadLimit) {
 return {
 safe: false,
@@ -523,15 +525,27 @@ sellEx.fetchBalance()
 freeBuyUsd = Number(buyBal?.[buyQuote]?.free || 0);
 freeSellUsd = Number(sellBal?.[sellQuote]?.free || 0);
 }
-const minAvailableUsd = Math.min(freeBuyUsd, freeSellUsd);
-const safePct = Number(botConfig.tradeSizePct) > 0 ? Number(botConfig.tradeSizePct) : 25;
-const maxCapUsd = Number(process.env.MAX_TRADE_USD || 250);
-const tradeSizeUsd = Math.min(minAvailableUsd * (safePct / 100), maxCapUsd);
-if (tradeSizeUsd < 10) {
-addLog('ОЖИДАНИЕ', (botConfig.dryRun ? '[ТЕСТ] ' : '') + 'Недостаточно маржи (Покупка: ' + freeBuyUsd.toFixed(2) + ' ' + buyQuote + ', Продажа: ' + freeSellUsd.toFixed(2) + ' ' + sellQuote + ').');
-isRunningCycle = false;
-return;
-}
+    const minAvailableUsd = Math.min(freeBuyUsd, freeSellUsd);
+    // Теперь значение из поля (или tradeSizeUsd) используется напрямую как фиксированная сумма в USDT
+    const requestedUsd = Number(botConfig.tradeSizeUsd || botConfig.tradeSizePct) > 0
+      ? Number(botConfig.tradeSizeUsd || botConfig.tradeSizePct)
+      : 15;
+    const maxCapUsd = Number(process.env.MAX_TRADE_USD || 500);
+    const tradeSizeUsd = Math.min(requestedUsd, maxCapUsd);
+
+    if (tradeSizeUsd < 10) {
+      addLog('ОЖИДАНИЕ', 'Укажите объём сделки минимум 10 USDT (сейчас: ' + tradeSizeUsd.toFixed(2) + ' USDT).');
+      isRunningCycle = false;
+      return;
+    }
+
+    // Проверяем, хватает ли свободной маржи на обеих биржах под заданную сумму (+2% запас на комиссии)
+    if (minAvailableUsd < tradeSizeUsd * 1.02) {
+      addLog('ОЖИДАНИЕ', (botConfig.dryRun ? '[ТЕСТ] ' : '') + 'Недостаточно маржи под сделку ' + tradeSizeUsd.toFixed(2) + ' USDT (Свободно: ' + freeBuyUsd.toFixed(2) + ' / ' + freeSellUsd.toFixed(2) + ').');
+      isRunningCycle = false;
+      return;
+    }
+
 // Шаг 3: Проверка глубины стаканов (VWAP)
 const [buyBook, sellBook] = await Promise.all([
 buyEx.fetchOrderBook(buySymbol, 10),
@@ -645,7 +659,7 @@ app.post('/api/bot/config', (req, res) => {
   delete incoming.maxOpenPositions;
   delete incoming.maxHoldMinutes;
   if (!incoming.tradeSizePct || Number(incoming.tradeSizePct) <= 0) {
-    incoming.tradeSizePct = 25;
+    incoming.tradeSizePct = 15;
   }
   botConfig = { ...botConfig, ...incoming };
   res.json({ ok: true, config: botConfig });
