@@ -17,16 +17,21 @@ function fetchJson(url) {
   const parseSafe = (text) => {
     const clean = (text || '').trim();
     if (!clean.startsWith('{') && !clean.startsWith('[')) {
-      throw new Error('Воркер вернул не JSON (временный сбой API)');
+      throw new Error('Воркер временно вернул HTML вместо JSON');
     }
     return JSON.parse(clean);
   };
 
   if (typeof fetch === 'function') {
-    return fetch(url).then(r => r.text()).then(parseSafe);
+    return fetch(url, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ZlataBot/1.0' }
+    })
+      .then(r => r.text())
+      .then(parseSafe);
   }
+
   return new Promise((resolve, reject) => {
-    https.get(url, (res) => {
+    https.get(url, { headers: { 'User-Agent': 'Mozilla/5.0 ZlataBot/1.0' } }, (res) => {
       let data = '';
       res.on('data', chunk => { data += chunk; });
       res.on('end', () => {
@@ -35,6 +40,7 @@ function fetchJson(url) {
     }).on('error', reject);
   });
 }
+
 
 
 // Инициализация 6 бирж из .env
