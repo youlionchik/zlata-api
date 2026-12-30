@@ -268,13 +268,13 @@ async function scanLocalSpreads() {
             }
           }
 
-          if (!normPair) continue;
-          const ask = Number(t.ask || t.last || 0);
-          const bid = Number(t.bid || t.last || 0);
+                    if (!normPair) continue;
+          // Берём ТОЛЬКО реальные цены стакана ask и bid (без устаревшего t.last)
+          const ask = Number(t.ask || 0);
+          const bid = Number(t.bid || 0);
           const vol = Number(t.quoteVolume || 0);
           if (ask <= 0 || bid <= 0) continue;
-          // Фильтр средней ликвидности: от $1,000,000 суточного оборота
-          if (vol > 0 && vol < 300000) continue;
+          if (vol > 0 && vol < 500000) continue;
 
           if (!priceMap[normPair]) priceMap[normPair] = [];
           priceMap[normPair].push({ market: marketName, ask, bid });
@@ -289,7 +289,7 @@ async function scanLocalSpreads() {
     for (let i = 0; i < quotes.length; i++) {
       for (let j = 0; j < quotes.length; j++) {
         if (i === j) continue;
-                const buyLeg = quotes[i];
+        const buyLeg = quotes[i];
         const sellLeg = quotes[j];
         const buyBaseEx = buyLeg.market.split(' ')[0];
         const sellBaseEx = sellLeg.market.split(' ')[0];
@@ -297,7 +297,9 @@ async function scanLocalSpreads() {
         if (!buyLeg.market.includes('Perp') || !sellLeg.market.includes('Perp')) continue;
 
         const spreadPct = ((sellLeg.bid - buyLeg.ask) / buyLeg.ask) * 100;
-                if (spreadPct >= 0.25 && spreadPct <= 10.0) {
+        // Оптимальный коридор: перекрывает любые комиссии (0.75%) и без аномалий фандинга (до 2.50%)
+        if (spreadPct >= 0.75 && spreadPct <= 2.50) {
+
 
 
 const bPerp = buyLeg.market.includes('Perp');
@@ -370,7 +372,7 @@ continue;
 try {
 const [book1, book2] = await Promise.all([
 buyEx.fetchOrderBook(pos.buySymbol, 5),
-sellEx.fetchOrderBook(pos.sellSymbol, 5)
+sellEx.fetchOrderBook(pos.sellSymbol, 5
 ]);
 const exitBid1 = calcExitVWAPByCoins(book1?.bids || [], pos.coinAmount) || Number(book1?.bids?.[0]?.[0] || 0);
 const exitAsk2 = calcExitVWAPByCoins(book2?.asks || [], pos.coinAmount) || Number(book2?.asks?.[0]?.[0] || 0);
@@ -470,7 +472,7 @@ list = json.data;
 }
 } catch (e) {}
 }
-const minSpread = Number(botConfig.minSpread || 0.60);
+const minSpread = Number(botConfig.minSpread || 0.75);
 const candidates = list.filter(r => {
 const activeFilters = Array.isArray(botConfig.filterType) ? botConfig.filterType : [botConfig.filterType || 'all'];
 const isAllMode = activeFilters.includes('all') || activeFilters.includes('current') || activeFilters.includes('scanner');
@@ -491,7 +493,7 @@ const sellEx = exchanges[sellExName];
 const buySymbol = getCcxtSymbol(target.pair, buyExName);
 const sellSymbol = getCcxtSymbol(target.pair, sellExName);
 cooldown.add(target.pair + target.route);
-setTimeout(() => cooldown.delete(target.pair + target.route), 12000);
+setTimeout(() => cooldown.delete(target.pair + target.route), 45000);
 // Шаг 1: Проверка аномального спреда и фандинга
 const fundingCheck = await checkFundingAndAnomaly(target, buyEx, buyExName, buySymbol, sellEx, sellExName, sellSymbol);
 if (!fundingCheck.safe) {
