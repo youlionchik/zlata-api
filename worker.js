@@ -11,6 +11,7 @@ app.use(cors());
 app.use(express.json());
 
 const POSITIONS_FILE = path.join(__dirname, 'positions.json');
+const PAPER_BALANCES_FILE = path.join(__dirname, 'paper_balances.json');
 
 function fetchJson(url) {
   if (typeof fetch === 'function') {
@@ -88,10 +89,35 @@ let botConfig = {
   maxSlippagePct: 0.08,
   maxSafeSpreadPct: 3.5,
   maxNegativeFundingPct: -0.15,
-  exitSpreadThresholdPct: 0.05, // Закрывать, когда спред схлопнулся до 0.05% или ушёл в минус
-  maxOpenPositions: 3,          // Максимум одновременных открытых арбитражных связок
-  maxHoldHours: 24              // Принудительный выход через 24 часа, если спред не сошёлся
+  exitSpreadThresholdPct: 0.05,
+  maxOpenPositions: 3,
+  maxHoldHours: 24
 };
+
+let paperBalances = {
+  bybit: 200,
+  okx: 200,
+  bingx: 150,
+  phemex: 150,
+  toobit: 150,
+  hyperliquid: 150
+};
+
+try {
+  if (fs.existsSync(PAPER_BALANCES_FILE)) {
+    paperBalances = { ...paperBalances, ...JSON.parse(fs.readFileSync(PAPER_BALANCES_FILE, 'utf8')) };
+  }
+} catch (e) {}
+
+function savePaperBalances() {
+  try {
+    fs.writeFileSync(PAPER_BALANCES_FILE, JSON.stringify(paperBalances, null, 2));
+  } catch (e) {}
+}
+
+function getExId(marketName) {
+  return (marketName || '').split(' ')[0].toLowerCase();
+}
 
 let stats = { wins: 0, aborts: 0, totalPnl: 0 };
 let logs = [];
@@ -100,7 +126,6 @@ let isRunningCycle = false;
 let isMonitoringExits = false;
 let activePositions = [];
 
-// Загрузка сохранённых открытых позиций при старте сервера
 try {
   if (fs.existsSync(POSITIONS_FILE)) {
     activePositions = JSON.parse(fs.readFileSync(POSITIONS_FILE, 'utf8')) || [];
@@ -230,9 +255,6 @@ async function monitorOpenPositions() {
       }
 
       try {
-        // Получаем актуальные лучшие цены для закрытия обеих ног:
-        // Первую ногу (где мы покупали) закрываем продажей по лучшему BID
-        // Вторую ногу (где мы продавали) закрываем покупкой по лучшему ASK
         const [book1, book2] = await Promise.all([
           buyEx.fetchOrderBook(pos.buySymbol, 3),
           sellEx.fetchOrderBook(pos.sellSymbol, 3)
@@ -246,7 +268,6 @@ async function monitorOpenPositions() {
           continue;
         }
 
-        // Остаточный спред (насколько sellEx всё ещё дороже buyEx)
         const currentSpreadPct = ((exitAsk2 - exitBid1) / exitBid1) * 100;
         const holdHours = (Date.now() - pos.openedAt) / (1000 * 60 * 60);
         const exitThreshold = Number(botConfig.exitSpreadThresholdPct ?? 0.05);
@@ -264,19 +285,23 @@ async function monitorOpenPositions() {
           ? 'Спред сошёлся до ' + currentSpreadPct.toFixed(3) + '% (цель <= ' + exitThreshold + '%)'
           : 'Тайм-аут удержания (' + holdHours.toFixed(1) + 'ч >= ' + maxHours + 'ч)';
 
-        // Расчёт итогового реализованного профита (вход + выход - комиссии обеих сторон)
         const pnlLeg1 = (exitBid1 - pos.entryBuyPrice) * pos.coinAmount;
         const pnlLeg2 = (pos.entrySellPrice - exitAsk2) * pos.coinAmount;
-const exitFeePct = getExactFeePct(pos.buyExName) + getExactFeePct(pos.sellExName);
+        const exitFeePct = getExactFeePct(pos.buyExName) + getExactFeePct(pos.sellExName);
 const exitFeesUsd = (pos.tradeSizeUsd) * (exitFeePct / 100);
 const realizedNetPnl = pnlLeg1 + pnlLeg2 - pos.entryFeesUsd - exitFeesUsd;
 if (pos.dryRun) {
 stats.wins++;
 stats.totalPnl += realizedNetPnl;
+const buyId = getExId(pos.buyExName);
+const sellId = getExId(pos.sellExName);
+const halfPnl = realizedNetPnl / 2;
+if (paperBalances[buyId] !== undefined) paperBalances[buyId] = Math.max(0, paperBalances[buyId] + halfPnl);
+if (paperBalances[sellId] !== undefined) paperBalances[sellId] = Math.max(0, paperBalances[sellId] + halfPnl);
+savePaperBalances();
 addLog('ЗАКРЫТО (ТЕСТ)', pos.pair + ' (' + pos.route + ') | ' + exitReason + ' | Итог: ' + (realizedNetPnl >= 0 ? '+' : '') + realizedNetPnl.toFixed(2) + ' USD');
 continue;
 }
-// Боевое закрытие позиций на обеих биржах (reduceOnly для фьючерсов)
 addLog('ВЫХОД', 'Закрытие ' + pos.coinAmount + ' ' + pos.pair + ' (' + exitReason + ')...');
 const params1 = pos.buyExName.includes('Perp') ? { reduceOnly: true } : {};
 const params2 = pos.sellExName.includes('Perp') ? { reduceOnly: true } : {};
@@ -310,11 +335,11 @@ setInterval(monitorOpenPositions, 3000);
 async function executeCycle() {
 if (!botConfig.active || isRunningCycle) return;
 if (Object.keys(exchanges).length < 2) {
-addLog('ОЖИДАНИЕ', 'Заполните API-ключи минимум для 2 бирж в .env.');
+addLog('ОЖИДАНИЕ', 'Заполните API-ключи минимум для 2 бирж в .env (нужно для чтения стаканов).');
 return;
 }
 if (activePositions.length >= Number(botConfig.maxOpenPositions || 3)) {
-return; // Ждём закрытия текущих открытых связок
+return;
 }
 isRunningCycle = true;
 try {
@@ -328,7 +353,6 @@ const activeFilters = Array.isArray(botConfig.filterType) ? botConfig.filterType
 if (!activeFilters.includes('all') && !activeFilters.includes(r.type)) return false;
 if (Number(r.spread) < minSpread) return false;
 const [buyEx, sellEx] = r.route.split(/→|->/).map(s => s.trim());
-// Не открываем дубль по той же паре, если она уже в работе
 const alreadyOpen = activePositions.some(p => p.pair === r.pair);
 return !alreadyOpen && isExchangeAllowed(buyEx) && isExchangeAllowed(sellEx) && !cooldown.has(r.pair + r.route);
 });
@@ -352,21 +376,36 @@ addLog('ЗАЩИТА ФАНДИНГ', target.pair + ' (' + target.route + '): ' 
 isRunningCycle = false;
 return;
 }
-// Шаг 2: Проверка балансов маржи
+// Шаг 2: Проверка балансов маржи (Тест или Боевой)
 await Promise.all([buyEx.loadMarkets(), sellEx.loadMarkets()]);
+const buyQuote = getQuoteCurrency(buyExName);
+const sellQuote = getQuoteCurrency(sellExName);
+const buyId = getExId(buyExName);
+const sellId = getExId(sellExName);
+let freeBuyUsd = 0;
+let freeSellUsd = 0;
+if (botConfig.dryRun) {
+const lockedBuy = activePositions
+.filter(p => p.dryRun && (getExId(p.buyExName) === buyId || getExId(p.sellExName) === buyId))
+.reduce((sum, p) => sum + p.tradeSizeUsd, 0);
+const lockedSell = activePositions
+.filter(p => p.dryRun && (getExId(p.buyExName) === sellId || getExId(p.sellExName) === sellId))
+.reduce((sum, p) => sum + p.tradeSizeUsd, 0);
+freeBuyUsd = Math.max(0, Number(paperBalances[buyId] || 0) - lockedBuy);
+freeSellUsd = Math.max(0, Number(paperBalances[sellId] || 0) - lockedSell);
+} else {
 const [buyBal, sellBal] = await Promise.all([
 buyEx.fetchBalance(),
 sellEx.fetchBalance()
 ]);
-const buyQuote = getQuoteCurrency(buyExName);
-const sellQuote = getQuoteCurrency(sellExName);
-const freeBuyUsd = Number(buyBal?.[buyQuote]?.free || 0);
-const freeSellUsd = Number(sellBal?.[sellQuote]?.free || 0);
+freeBuyUsd = Number(buyBal?.[buyQuote]?.free || 0);
+freeSellUsd = Number(sellBal?.[sellQuote]?.free || 0);
+}
 const minAvailableUsd = Math.min(freeBuyUsd, freeSellUsd);
 const maxCapUsd = Number(process.env.MAX_TRADE_USD || 250);
 const tradeSizeUsd = Math.min(minAvailableUsd * (botConfig.tradeSizePct / 100), maxCapUsd);
 if (tradeSizeUsd < 10) {
-addLog('ОЖИДАНИЕ', 'Недостаточно маржи (Покупка: ' + freeBuyUsd.toFixed(2) + ' ' + buyQuote + ', Продажа: ' + freeSellUsd.toFixed(2) + ' ' + sellQuote + ').');
+addLog('ОЖИДАНИЕ', (botConfig.dryRun ? '[ТЕСТ] ' : '') + 'Недостаточно маржи (Покупка: ' + freeBuyUsd.toFixed(2) + ' ' + buyQuote + ', Продажа: ' + freeSellUsd.toFixed(2) + ' ' + sellQuote + ').');
 isRunningCycle = false;
 return;
 }
@@ -389,7 +428,7 @@ addLog('ОТМЕНА', target.pair + ': Проскальзывание стак�
 isRunningCycle = false;
 return;
 }
-// Шаг 4: Расчёт ожидаемого чистого профита (учитываем комиссии на ВХОД и на ВЫХОД)
+// Шаг 4: Расчёт ожидаемого чистого профита
 const realSpreadPct = ((sellCheck.vwap - buyCheck.vwap) / buyCheck.vwap) * 100;
 const roundTripFeePct = (getExactFeePct(buyExName) + getExactFeePct(sellExName)) * 2;
 const roundTripFeesUsd = tradeSizeUsd * (roundTripFeePct / 100);
@@ -482,26 +521,40 @@ config: botConfig,
 stats,
 logs,
 activePositions,
+paperBalances,
 connectedKeys: Object.keys(exchanges)
 });
 });
-// Ручное экстренное закрытие всех открытых позиций по кнопке или запросу
+// Установка пользовательских тестовых балансов по биржам
+app.post('/api/paper-balances', (req, res) => {
+const incoming = req.body || {};
+for (const key of ['bybit', 'okx', 'bingx', 'phemex', 'toobit', 'hyperliquid']) {
+if (incoming[key] !== undefined && !isNaN(Number(incoming[key]))) {
+paperBalances[key] = Math.max(0, Number(incoming[key]));
+}
+}
+savePaperBalances();
+addLog('ТЕСТ-БАЛАНС', 'Обновлены виртуальные депозиты: ' + JSON.stringify(paperBalances));
+res.json({ ok: true, paperBalances });
+});
+// Ручное экстренное закрытие всех открытых позиций
 app.post('/api/bot/close-all', async (req, res) => {
-botConfig.exitSpreadThresholdPct = 999; // Временно поднимаем порог, чтобы закрыть всё на ближайшем тике
+botConfig.exitSpreadThresholdPct = 999;
 await monitorOpenPositions();
 botConfig.exitSpreadThresholdPct = 0.05;
 res.json({ ok: true, remaining: activePositions.length });
 });
-// Балансы всех 6 бирж
+// Балансы всех 6 бирж (возвращает и реальные, и виртуальные)
 app.get('/api/balances', async (req, res) => {
 const balances = {
-bybit: { totalUSDT: 0 },
-okx: { totalUSDT: 0 },
-bingx: { totalUSDT: 0 },
-phemex: { totalUSDT: 0 },
-toobit: { totalUSDT: 0 },
-hyperliquid: { totalUSDT: 0 }
+bybit: { totalUSDT: 0, paperUSDT: paperBalances.bybit },
+okx: { totalUSDT: 0, paperUSDT: paperBalances.okx },
+bingx: { totalUSDT: 0, paperUSDT: paperBalances.bingx },
+phemex: { totalUSDT: 0, paperUSDT: paperBalances.phemex },
+toobit: { totalUSDT: 0, paperUSDT: paperBalances.toobit },
+hyperliquid: { totalUSDT: 0, paperUSDT: paperBalances.hyperliquid }
 };
+if (!botConfig.dryRun) {
 const uniqueClients = {};
 for (const [marketName, ex] of Object.entries(exchanges)) {
 const id = marketName.split(' ')[0].toLowerCase();
@@ -515,7 +568,8 @@ balances[id].totalUSDT = Number(bal?.[item.quote]?.total || 0);
 balances[id].error = e.message;
 }
 }
-res.json({ ok: true, balances });
+}
+res.json({ ok: true, dryRun: botConfig.dryRun, balances, paperBalances });
 });
 app.listen(process.env.PORT || 3001, () => {
 const port = process.env.PORT || 3001;
