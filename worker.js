@@ -14,19 +14,28 @@ const POSITIONS_FILE = path.join(__dirname, 'positions.json');
 const PAPER_BALANCES_FILE = path.join(__dirname, 'paper_balances.json');
 
 function fetchJson(url) {
+  const parseSafe = (text) => {
+    const clean = (text || '').trim();
+    if (!clean.startsWith('{') && !clean.startsWith('[')) {
+      throw new Error('Воркер вернул не JSON (временный сбой API)');
+    }
+    return JSON.parse(clean);
+  };
+
   if (typeof fetch === 'function') {
-    return fetch(url).then(r => r.json());
+    return fetch(url).then(r => r.text()).then(parseSafe);
   }
   return new Promise((resolve, reject) => {
     https.get(url, (res) => {
       let data = '';
       res.on('data', chunk => { data += chunk; });
       res.on('end', () => {
-        try { resolve(JSON.parse(data)); } catch (e) { reject(e); }
+        try { resolve(parseSafe(data)); } catch (e) { reject(e); }
       });
     }).on('error', reject);
   });
 }
+
 
 // Инициализация 6 бирж из .env
 const exchanges = {};
