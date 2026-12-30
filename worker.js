@@ -446,8 +446,10 @@ list = await scanLocalSpreads();
 }
 const minSpread = Number(botConfig.minSpread || 0.10);
 const candidates = list.filter(r => {
-const activeFilters = Array.isArray(botConfig.filterType) ? botConfig.filterType : [botConfig.filterType || 'all'];
-if (!activeFilters.includes('all') && !activeFilters.includes(r.type)) return false;
+      const activeFilters = Array.isArray(botConfig.filterType) ? botConfig.filterType : [botConfig.filterType || 'all'];
+      const isAllMode = activeFilters.includes('all') || activeFilters.includes('current') || activeFilters.includes('scanner');
+      if (!isAllMode && !activeFilters.includes(r.type)) return false;
+
 if (Number(r.spread) < minSpread) return false;
 const [buyEx, sellEx] = r.route.split(/→|->/).map(s => s.trim());
 const alreadyOpen = activePositions.some(p => p.pair === r.pair);
