@@ -283,8 +283,17 @@ async function monitorOpenPositions() {
           continue;
         }
 
-        const currentSpreadPct = ((exitAsk2 - exitBid1) / exitBid1) * 100;
+                        const currentSpreadPct = ((exitAsk2 - exitBid1) / exitBid1) * 100;
         const holdHours = (Date.now() - pos.openedAt) / (1000 * 60 * 60);
+
+        // Сохраняем живые показатели для отображения на сайте
+        const livePnlLeg1 = (exitBid1 - pos.entryBuyPrice) * pos.coinAmount;
+        const livePnlLeg2 = (pos.entrySellPrice - exitAsk2) * pos.coinAmount;
+        const estExitFees = pos.tradeSizeUsd * ((getExactFeePct(pos.buyExName) + getExactFeePct(pos.sellExName)) / 100);
+        pos.currentSpreadPct = Number(currentSpreadPct.toFixed(3));
+        pos.unrealizedPnl = Number((livePnlLeg1 + livePnlLeg2 - pos.entryFeesUsd - estExitFees).toFixed(3));
+
+
         const exitThreshold = Number(botConfig.exitSpreadThresholdPct ?? 0.05);
         const maxHours = Number(botConfig.maxHoldHours || 24);
 
