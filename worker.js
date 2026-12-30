@@ -41,8 +41,6 @@ function fetchJson(url) {
   });
 }
 
-
-
 // Инициализация 6 бирж из .env
 const exchanges = {};
 
@@ -97,7 +95,7 @@ if (process.env.HYPERLIQUID_WALLET_ADDRESS && process.env.HYPERLIQUID_PRIVATE_KE
 let botConfig = {
   active: false,
   dryRun: true,
-  filterType: 'f_f',
+  filterType: 'all',
   allowedExchanges: ['Bybit', 'BingX', 'Phemex', 'Toobit', 'OKX', 'Hyperliquid'],
   tradeSizePct: 20,
   minProfitUsd: 0.15,
@@ -140,6 +138,7 @@ let cooldown = new Set();
 let isRunningCycle = false;
 let isMonitoringExits = false;
 let activePositions = [];
+let lastLocalScanCache = { ts: 0, data: [] };
 
 try {
   if (fs.existsSync(POSITIONS_FILE)) {
@@ -216,103 +215,168 @@ function calcOrderBookVWAP(levels, targetUsd, isBuy) {
   return { vwap, totalCoins, slippagePct };
 }
 
-async function checkFundingAndAnomaly(target, buyEx, buyExName, buySymbol, sellEx, sellExName, sellSymbol) {
-  const isPerpTrade = buyExName.includes('Perp') || sellExName.includes('Perp');
-  const maxSpreadLimit = isPerpTrade ? Number(botConfig.maxSafeSpreadPct || 3.5) : 5.0;
-
-  if (Number(target.spread) > maxSpreadLimit) {
-    return {
-      safe: false,
-      reason: 'Аномальный спред +' + target.spread + '% > ' + maxSpreadLimit + '% (риск перекоса фандинга)'
-    };
+// =========================================================================
+// ПРЯМОЙ ЛОКАЛЬНЫЙ СКАНЕР СПРЕДОВ ЧЕРЕЗ CCXT (РАБОТАЕТ БЕЗ CLOUDFLARE WORKER)
+// =========================================================================
+async function scanLocalSpreads() {
+  if (Date.now() - lastLocalScanCache.ts < 4000 && lastLocalScanCache.data.length > 0) {
+    return lastLocalScanCache.data;
   }
 
-  let netFundingPct = 0;
-  try {
-    if (buyExName.includes('Perp') && typeof buyEx.fetchFundingRate === 'function') {
-      const frBuy = await buyEx.fetchFundingRate(buySymbol);
-      netFundingPct -= Number(frBuy?.fundingRate || 0) * 100;
-    }
-    if (sellExName.includes('Perp') && typeof sellEx.fetchFundingRate === 'function') {
-      const frSell = await sellEx.fetchFundingRate(sellSymbol);
-      netFundingPct += Number(frSell?.fundingRate || 0) * 100;
-    }
-  } catch (e) {}
+  const activeMarkets = Object.keys(exchanges).filter(name => isExchangeAllowed(name));
+  if (activeMarkets.length < 2) return [];
 
-  const maxNegFunding = Number(botConfig.maxNegativeFundingPct || -0.15);
-  if (netFundingPct < maxNegFunding) {
-    return {
-      safe: false,
-      reason: 'Невыгодный фандинг (' + netFundingPct.toFixed(3) + '% < лимита ' + maxNegFunding + '%)'
-    };
-  }
+  const priceMap = {}; // { 'BTC/USDT': [ { market, ask, bid } ] }
 
-  return { safe: true, netFundingPct };
+  await Promise.allSettled(
+    activeMarkets.map(async (marketName) => {
+      const ex = exchanges[marketName];
+      if (!ex || typeof ex.fetchTickers !== 'function') return;
+      try {
+        const tickers = await ex.fetchTickers();
+        for (const [rawSym, t] of Object.entries(tickers || {})) {
+          let normPair = null;
+          if (marketName.includes('Hyperliquid')) {
+            if (rawSym.endsWith('/USDC:USDC') || rawSym.endsWith('/USDC')) {
+              const base = rawSym.split('/')[0];
+              normPair = base + '/USDT';
+            }
+          } else if (marketName.includes('Perp')) {
+            if (rawSym.endsWith('/USDT:USDT')) {
+              normPair = rawSym.replace(':USDT', '');
+            }
+          } else {
+            if (rawSym.endsWith('/USDT')) {
+              normPair = rawSym;
+            }
+          }
+
+          if (!normPair) continue;
+          const ask = Number(t.ask || t.last || 0);
+          const bid = Number(t.bid || t.last || 0);
+          const vol = Number(t.quoteVolume || 0);
+          if (ask <= 0 || bid <= 0) continue;
+          if (vol > 0 && vol < 50000) continue; // Отсекаем совсем неликвидные пары
+
+          if (!priceMap[normPair]) priceMap[normPair] = [];
+          priceMap[normPair].push({ market: marketName, ask, bid });
+        }
+      } catch (e) {}
+    })
+  );
+
+  const results = [];
+  for (const [pair, quotes] of Object.entries(priceMap)) {
+    if (quotes.length < 2) continue;
+    for (let i = 0; i < quotes.length; i++) {
+      for (let j = 0; j < quotes.length; j++) {
+        if (i === j) continue;
+        const buyLeg = quotes[i];
+        const sellLeg = quotes[j];
+        if (buyLeg.market === sellLeg.market) continue;
+
+        const spreadPct = ((sellLeg.bid - buyLeg.ask) / buyLeg.ask) * 100;
+        if (spreadPct >= 0.20 && spreadPct <= 8.0) {
+          const bPerp = buyLeg.market.includes('Perp');
+          const sPerp = sellLeg.market.includes('Perp');
+          let type = 'c_c';
+          if (bPerp && sPerp) type = 'f_f';
+          else if (bPerp || sPerp) type = 'f_c';
+
+          results.push({
+            pair,
+            route: buyLeg.market + ' → ' + sellLeg.market,
+            buyPrice: buyLeg.ask,
+sellPrice: sellLeg.bid,
+spread: Number(spreadPct.toFixed(3)),
+type,
+source: 'local-ccxt'
+});
 }
-
+}
+}
+}
+results.sort((a, b) => b.spread - a.spread);
+lastLocalScanCache = { ts: Date.now(), data: results };
+return results;
+}
+async function checkFundingAndAnomaly(target, buyEx, buyExName, buySymbol, sellEx, sellExName, sellSymbol) {
+const isPerpTrade = buyExName.includes('Perp') || sellExName.includes('Perp');
+const maxSpreadLimit = isPerpTrade ? Number(botConfig.maxSafeSpreadPct || 3.5) : 5.0;
+if (Number(target.spread) > maxSpreadLimit) {
+return {
+safe: false,
+reason: 'Аномальный спред +' + target.spread + '% > ' + maxSpreadLimit + '% (риск перекоса фандинга)'
+};
+}
+let netFundingPct = 0;
+try {
+if (buyExName.includes('Perp') && typeof buyEx.fetchFundingRate === 'function') {
+const frBuy = await buyEx.fetchFundingRate(buySymbol);
+netFundingPct -= Number(frBuy?.fundingRate || 0) * 100;
+}
+if (sellExName.includes('Perp') && typeof sellEx.fetchFundingRate === 'function') {
+const frSell = await sellEx.fetchFundingRate(sellSymbol);
+netFundingPct += Number(frSell?.fundingRate || 0) * 100;
+}
+} catch (e) {}
+const maxNegFunding = Number(botConfig.maxNegativeFundingPct || -0.15);
+if (netFundingPct < maxNegFunding) {
+return {
+safe: false,
+reason: 'Невыгодный фандинг (' + netFundingPct.toFixed(3) + '% < лимита ' + maxNegFunding + '%)'
+};
+}
+return { safe: true, netFundingPct };
+}
 // =========================================================================
 // МОДУЛЬ АВТОЗАКРЫТИЯ ОТКРЫТЫХ АРБИТРАЖНЫХ ПОЗИЦИЙ ПРИ СХОЖДЕНИИ СПРЕДА
 // =========================================================================
 async function monitorOpenPositions() {
-  if (isMonitoringExits || activePositions.length === 0) return;
-  isMonitoringExits = true;
-
-  try {
-    const remaining = [];
-
-    for (const pos of activePositions) {
-      const buyEx = exchanges[pos.buyExName];
-      const sellEx = exchanges[pos.sellExName];
-
-      if (!buyEx || !sellEx) {
-        remaining.push(pos);
-        continue;
-      }
-
-      try {
-        const [book1, book2] = await Promise.all([
-          buyEx.fetchOrderBook(pos.buySymbol, 3),
-          sellEx.fetchOrderBook(pos.sellSymbol, 3)
-        ]);
-
-        const exitBid1 = Number(book1?.bids?.[0]?.[0] || 0);
-        const exitAsk2 = Number(book2?.asks?.[0]?.[0] || 0);
-
-        if (!exitBid1 || !exitAsk2) {
-          remaining.push(pos);
-          continue;
-        }
-
-                        const currentSpreadPct = ((exitAsk2 - exitBid1) / exitBid1) * 100;
-        const holdHours = (Date.now() - pos.openedAt) / (1000 * 60 * 60);
-
-        // Сохраняем живые показатели для отображения на сайте
-        const livePnlLeg1 = (exitBid1 - pos.entryBuyPrice) * pos.coinAmount;
-        const livePnlLeg2 = (pos.entrySellPrice - exitAsk2) * pos.coinAmount;
-        const estExitFees = pos.tradeSizeUsd * ((getExactFeePct(pos.buyExName) + getExactFeePct(pos.sellExName)) / 100);
-        pos.currentSpreadPct = Number(currentSpreadPct.toFixed(3));
-        pos.unrealizedPnl = Number((livePnlLeg1 + livePnlLeg2 - pos.entryFeesUsd - estExitFees).toFixed(3));
-
-
-        const exitThreshold = Number(botConfig.exitSpreadThresholdPct ?? 0.05);
-        const maxHours = Number(botConfig.maxHoldHours || 24);
-
-        const isConverged = currentSpreadPct <= exitThreshold;
-        const isTimedOut = holdHours >= maxHours;
-
-        if (!isConverged && !isTimedOut) {
-          remaining.push(pos);
-          continue;
-        }
-
-        const exitReason = isConverged
-          ? 'Спред сошёлся до ' + currentSpreadPct.toFixed(3) + '% (цель <= ' + exitThreshold + '%)'
-          : 'Тайм-аут удержания (' + holdHours.toFixed(1) + 'ч >= ' + maxHours + 'ч)';
-
-        const pnlLeg1 = (exitBid1 - pos.entryBuyPrice) * pos.coinAmount;
-        const pnlLeg2 = (pos.entrySellPrice - exitAsk2) * pos.coinAmount;
-        const exitFeePct = getExactFeePct(pos.buyExName) + getExactFeePct(pos.sellExName);
-const exitFeesUsd = (pos.tradeSizeUsd) * (exitFeePct / 100);
+if (isMonitoringExits || activePositions.length === 0) return;
+isMonitoringExits = true;
+try {
+const remaining = [];
+for (const pos of activePositions) {
+const buyEx = exchanges[pos.buyExName];
+const sellEx = exchanges[pos.sellExName];
+if (!buyEx || !sellEx) {
+remaining.push(pos);
+continue;
+}
+try {
+const [book1, book2] = await Promise.all([
+buyEx.fetchOrderBook(pos.buySymbol, 3),
+sellEx.fetchOrderBook(pos.sellSymbol, 3)
+]);
+const exitBid1 = Number(book1?.bids?.[0]?.[0] || 0);
+const exitAsk2 = Number(book2?.asks?.[0]?.[0] || 0);
+if (!exitBid1 || !exitAsk2) {
+remaining.push(pos);
+continue;
+}
+const currentSpreadPct = ((exitAsk2 - exitBid1) / exitBid1) * 100;
+const holdHours = (Date.now() - pos.openedAt) / (1000 * 60 * 60);
+const livePnlLeg1 = (exitBid1 - pos.entryBuyPrice) * pos.coinAmount;
+const livePnlLeg2 = (pos.entrySellPrice - exitAsk2) * pos.coinAmount;
+const estExitFees = pos.tradeSizeUsd * ((getExactFeePct(pos.buyExName) + getExactFeePct(pos.sellExName)) / 100);
+pos.currentSpreadPct = Number(currentSpreadPct.toFixed(3));
+pos.unrealizedPnl = Number((livePnlLeg1 + livePnlLeg2 - pos.entryFeesUsd - estExitFees).toFixed(3));
+const exitThreshold = Number(botConfig.exitSpreadThresholdPct ?? 0.05);
+const maxHours = Number(botConfig.maxHoldHours || 24);
+const isConverged = currentSpreadPct <= exitThreshold;
+const isTimedOut = holdHours >= maxHours;
+if (!isConverged && !isTimedOut) {
+remaining.push(pos);
+continue;
+}
+const exitReason = isConverged
+? 'Спред сошёлся до ' + currentSpreadPct.toFixed(3) + '% (цель <= ' + exitThreshold + '%)'
+: 'Тайм-аут удержания (' + holdHours.toFixed(1) + 'ч >= ' + maxHours + 'ч)';
+const pnlLeg1 = (exitBid1 - pos.entryBuyPrice) * pos.coinAmount;
+const pnlLeg2 = (pos.entrySellPrice - exitAsk2) * pos.coinAmount;
+const exitFeePct = getExactFeePct(pos.buyExName) + getExactFeePct(pos.sellExName);
+const exitFeesUsd = pos.tradeSizeUsd * (exitFeePct / 100);
 const realizedNetPnl = pnlLeg1 + pnlLeg2 - pos.entryFeesUsd - exitFeesUsd;
 if (pos.dryRun) {
 stats.wins++;
@@ -367,10 +431,19 @@ return;
 }
 isRunningCycle = true;
 try {
+let list = [];
 const defaultWorker = ['https://', 'zlata-api.youlionchik.', 'workers.dev/'].join('');
 const workerUrl = process.env.WORKER_URL || defaultWorker;
+// Сначала пробуем внешний воркер, при его недоступности — прямой локальный сканер
+try {
 const json = await fetchJson(workerUrl);
-const list = json?.data || [];
+if (Array.isArray(json?.data) && json.data.length > 0) {
+list = json.data;
+}
+} catch (e) {}
+if (!list.length) {
+list = await scanLocalSpreads();
+}
 const minSpread = Number(botConfig.minSpread || 0.25);
 const candidates = list.filter(r => {
 const activeFilters = Array.isArray(botConfig.filterType) ? botConfig.filterType : [botConfig.filterType || 'all'];
@@ -426,8 +499,9 @@ freeBuyUsd = Number(buyBal?.[buyQuote]?.free || 0);
 freeSellUsd = Number(sellBal?.[sellQuote]?.free || 0);
 }
 const minAvailableUsd = Math.min(freeBuyUsd, freeSellUsd);
+const safePct = Number(botConfig.tradeSizePct) > 0 ? Number(botConfig.tradeSizePct) : 20;
 const maxCapUsd = Number(process.env.MAX_TRADE_USD || 250);
-const tradeSizeUsd = Math.min(minAvailableUsd * (botConfig.tradeSizePct / 100), maxCapUsd);
+const tradeSizeUsd = Math.min(minAvailableUsd * (safePct / 100), maxCapUsd);
 if (tradeSizeUsd < 10) {
 addLog('ОЖИДАНИЕ', (botConfig.dryRun ? '[ТЕСТ] ' : '') + 'Недостаточно маржи (Покупка: ' + freeBuyUsd.toFixed(2) + ' ' + buyQuote + ', Продажа: ' + freeSellUsd.toFixed(2) + ' ' + sellQuote + ').');
 isRunningCycle = false;
@@ -480,6 +554,8 @@ tradeSizeUsd,
 entryBuyPrice: buyCheck.vwap,
 entrySellPrice: sellCheck.vwap,
 entryFeesUsd,
+currentSpreadPct: Number(realSpreadPct.toFixed(3)),
+unrealizedPnl: Number((-entryFeesUsd).toFixed(3)),
 openedAt: Date.now()
 });
 savePositions();
@@ -516,6 +592,8 @@ tradeSizeUsd,
 entryBuyPrice: Number(buyOrder.value?.average || buyCheck.vwap),
 entrySellPrice: Number(sellOrder.value?.average || sellCheck.vwap),
 entryFeesUsd,
+currentSpreadPct: Number(realSpreadPct.toFixed(3)),
+unrealizedPnl: Number((-entryFeesUsd).toFixed(3)),
 openedAt: Date.now()
 });
 savePositions();
@@ -525,27 +603,29 @@ stats.aborts++;
 addLog('ОШИБКА', 'Обе площадки отклонили ордер (проверьте баланс маржи или права API-ключей).');
 }
 } catch (err) {
-        const msg = String(err.message || '');
-    if (msg.includes('Воркер временно вернул HTML') || msg.includes('Unexpected token') || msg.includes('<!DOCTYPE')) {
-      console.warn('[API] Временный HTML-ответ, пропускаем цикл...');
-    } else {
-      addLog('СБОЙ', msg);
-    }
-
-
+const msg = String(err.message || '');
+if (msg.includes('Воркер временно вернул HTML') || msg.includes('Unexpected token') || msg.includes('<!DOCTYPE')) {
+console.warn('[API] Временный HTML-ответ, пропускаем цикл...');
+} else {
+addLog('СБОЙ', msg);
+}
 } finally {
 isRunningCycle = false;
 }
 }
-setInterval(executeCycle, 2000);
+setInterval(executeCycle, 2500);
 // Приём конфигурации с сайта
 app.post('/api/bot/config', (req, res) => {
-botConfig = { ...botConfig, ...req.body };
+const incoming = { ...req.body };
+if (!incoming.tradeSizePct || Number(incoming.tradeSizePct) <= 0) {
+incoming.tradeSizePct = 20;
+}
+botConfig = { ...botConfig, ...incoming };
 const connected = [...new Set(Object.keys(exchanges).map(k => k.split(' ')[0]))];
 addLog('УПРАВЛЕНИЕ', 'Биржи: [' + botConfig.allowedExchanges.join(', ') + '] | Режим: ' + (botConfig.dryRun ? 'ТЕСТ' : 'БОЕВОЙ') + ' | Активных позиций: ' + activePositions.length);
 res.json({ ok: true, config: botConfig, exchanges: connected, activePositionsCount: activePositions.length });
 });
-// Отдача логов, статистики и списка открытых позиций
+// Отдача логов, статистики, открытых позиций и локальных связок
 app.get('/api/bot/status', (req, res) => {
 res.json({
 config: botConfig,
@@ -553,8 +633,14 @@ stats,
 logs,
 activePositions,
 paperBalances,
+localOpportunitiesCount: lastLocalScanCache.data.length,
 connectedKeys: Object.keys(exchanges)
 });
+});
+// Эндпоинт локального сканера (можно использовать и для таблицы "Арбитражный сканер")
+app.get('/api/local-scanner', async (req, res) => {
+const data = await scanLocalSpreads();
+res.json({ ok: true, count: data.length, data });
 });
 // Установка пользовательских тестовых балансов по биржам
 app.post('/api/paper-balances', (req, res) => {
@@ -577,15 +663,16 @@ res.json({ ok: true, remaining: activePositions.length });
 });
 // Балансы всех 6 бирж (возвращает и реальные, и виртуальные)
 app.get('/api/balances', async (req, res) => {
+const isTest = Boolean(botConfig.dryRun);
 const balances = {
-bybit: { totalUSDT: 0, paperUSDT: paperBalances.bybit },
-okx: { totalUSDT: 0, paperUSDT: paperBalances.okx },
-bingx: { totalUSDT: 0, paperUSDT: paperBalances.bingx },
-phemex: { totalUSDT: 0, paperUSDT: paperBalances.phemex },
-toobit: { totalUSDT: 0, paperUSDT: paperBalances.toobit },
-hyperliquid: { totalUSDT: 0, paperUSDT: paperBalances.hyperliquid }
+bybit: { totalUSDT: isTest ? Number(paperBalances.bybit || 0) : 0, paperUSDT: paperBalances.bybit },
+okx: { totalUSDT: isTest ? Number(paperBalances.okx || 0) : 0, paperUSDT: paperBalances.okx },
+bingx: { totalUSDT: isTest ? Number(paperBalances.bingx || 0) : 0, paperUSDT: paperBalances.bingx },
+phemex: { totalUSDT: isTest ? Number(paperBalances.phemex || 0) : 0, paperUSDT: paperBalances.phemex },
+toobit: { totalUSDT: isTest ? Number(paperBalances.toobit || 0) : 0, paperUSDT: paperBalances.toobit },
+hyperliquid: { totalUSDT: isTest ? Number(paperBalances.hyperliquid || 0) : 0, paperUSDT: paperBalances.hyperliquid }
 };
-if (!botConfig.dryRun) {
+if (!isTest) {
 const uniqueClients = {};
 for (const [marketName, ex] of Object.entries(exchanges)) {
 const id = marketName.split(' ')[0].toLowerCase();
@@ -605,5 +692,5 @@ res.json({ ok: true, dryRun: botConfig.dryRun, balances, paperBalances });
 app.listen(process.env.PORT || 3001, () => {
 const port = process.env.PORT || 3001;
 const activeMarkets = Object.keys(exchanges).join(', ') || 'нет';
-addLog('СИСТЕМА', 'Торговое ядро ZLATA запущено на порту ' + port + '. Активные рынки: ' + activeMarkets + ' | Открытых позиций в памяти: ' + activePositions.length);
+addLog('СИСТЕМА', 'Торговое ядро ZLATA + Локальный сканер запущены на порту ' + port + '. Активные рынки: ' + activeMarkets);
 });
