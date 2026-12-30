@@ -103,8 +103,8 @@ let botConfig = {
   maxSafeSpreadPct: 1.5,
   maxNegativeFundingPct: -0.15,
   exitSpreadThresholdPct: 0.05,
-  maxOpenPositions: 3,
-  maxHoldHours: 24
+  maxOpenPositions: 4,
+  maxHoldMinutes: 15
 };
 
 let paperBalances = {
@@ -192,7 +192,6 @@ function getExactFeePct(marketName) {
   return isPerp ? 0.055 : 0.100;
 }
 
-// Расчёт средневзвешенной цены исполнения (VWAP) по объёму в USD
 function calcOrderBookVWAP(levels, targetUsd, isBuy) {
   let remUsd = targetUsd;
   let totalCoins = 0;
@@ -216,7 +215,6 @@ function calcOrderBookVWAP(levels, targetUsd, isBuy) {
   return { vwap, totalCoins, slippagePct };
 }
 
-// Расчёт реальной цены закрытия по стакану (VWAP) для точного количества монет
 function calcExitVWAPByCoins(levels, targetCoins) {
   let remCoins = targetCoins;
   let totalUsd = 0;
@@ -235,7 +233,7 @@ function calcExitVWAPByCoins(levels, targetCoins) {
 }
 
 // =========================================================================
-// ПРЯМОЙ ЛОКАЛЬНЫЙ СКАНЕР ВЫСОКОЛИКВИДНЫХ СВЯЗОК (ОБОРОТ ОТ $1M)
+// ЛОКАЛЬНЫЙ СКАНЕР СРЕДНЕЙ И ВЫСОКОЙ ЛИКВИДНОСТИ (ОБОРОТ ОТ $1,000,000)
 // =========================================================================
 async function scanLocalSpreads() {
   if (Date.now() - lastLocalScanCache.ts < 3000 && lastLocalScanCache.data.length > 0) {
@@ -275,7 +273,7 @@ async function scanLocalSpreads() {
           const bid = Number(t.bid || t.last || 0);
           const vol = Number(t.quoteVolume || 0);
           if (ask <= 0 || bid <= 0) continue;
-          // Фильтр высокой ликвидности: отсекаем пары с оборотом ниже $1,000,000, чтобы не зависать в сделках
+          // Фильтр средней ликвидности: от $1,000,000 суточного оборота
           if (vol > 0 && vol < 1000000) continue;
 
           if (!priceMap[normPair]) priceMap[normPair] = [];
@@ -292,11 +290,11 @@ async function scanLocalSpreads() {
       for (let j = 0; j < quotes.length; j++) {
         if (i === j) continue;
         const buyLeg = quotes[i];
-const sellLeg = quotes[j];
-if (buyLeg.market === sellLeg.market) continue;
-const spreadPct = ((sellLeg.bid - buyLeg.ask) / buyLeg.ask) * 100;
-// Рабочий диапазон быстрого схождения спреда (0.25% - 1.50%)
-if (spreadPct >= 0.25 && spreadPct <= 1.50) {
+        const sellLeg = quotes[j];
+        if (buyLeg.market === sellLeg.market) continue;
+
+        const spreadPct = ((sellLeg.bid - buyLeg.ask) / buyLeg.ask) * 100;
+if (spreadPct >= 0.22 && spreadPct <= 1.50) {
 const bPerp = buyLeg.market.includes('Perp');
 const sPerp = sellLeg.market.includes('Perp');
 let type = 'c_c';
@@ -349,7 +347,7 @@ reason: 'Невыгодный фандинг (' + netFundingPct.toFixed(3) + '% 
 return { safe: true, netFundingPct };
 }
 // =========================================================================
-// МОДУЛЬ МГНОВЕННОГО ЗАКРЫТИЯ ПОЗИЦИЙ СТРОГО ПО ДОСТИЖЕНИЮ ЧИСТОГО ПЛЮСА
+// МОДУЛЬ ВЫХОДА: МГНОВЕННЫЙ ПЛЮС ЛИБО ЗАКРЫТИЕ ПО ТАЙМ-АУТУ 15 МИНУТ
 // =========================================================================
 async function monitorOpenPositions(forceCloseAll = false) {
 if (isMonitoringExits || activePositions.length === 0) return;
@@ -368,7 +366,6 @@ const [book1, book2] = await Promise.all([
 buyEx.fetchOrderBook(pos.buySymbol, 5),
 sellEx.fetchOrderBook(pos.sellSymbol, 5)
 ]);
-// Считаем реальную цену закрытия по стакану VWAP (с учётом объёма монет, а не только 1-й строки)
 const exitBid1 = calcExitVWAPByCoins(book1?.bids || [], pos.coinAmount) || Number(book1?.bids?.[0]?.[0] || 0);
 const exitAsk2 = calcExitVWAPByCoins(book2?.asks || [], pos.coinAmount) || Number(book2?.asks?.[0]?.[0] || 0);
 if (!exitBid1 || !exitAsk2) {
@@ -376,7 +373,7 @@ remaining.push(pos);
 continue;
 }
 const currentSpreadPct = ((exitAsk2 - exitBid1) / exitBid1) * 100;
-const holdHours = (Date.now() - pos.openedAt) / (1000 * 60 * 60);
+const holdMinutes = (Date.now() - pos.openedAt) / (1000 * 60);
 const holdSeconds = Math.round((Date.now() - pos.openedAt) / 1000);
 const pnlLeg1 = (exitBid1 - pos.entryBuyPrice) * pos.coinAmount;
 const pnlLeg2 = (pos.entrySellPrice - exitAsk2) * pos.coinAmount;
@@ -386,10 +383,9 @@ const realizedNetPnl = pnlLeg1 + pnlLeg2 - pos.entryFeesUsd - exitFeesUsd;
 pos.currentSpreadPct = Number(currentSpreadPct.toFixed(3));
 pos.unrealizedPnl = Number(realizedNetPnl.toFixed(3));
 const targetProfit = Number(botConfig.minProfitUsd || 0.05);
-const maxHours = Number(botConfig.maxHoldHours || 24);
-// Выходим СРАЗУ, как только чистая прибыль достигла цели (без ожидания полного 0.05% спреда)
+const maxMins = Number(botConfig.maxHoldMinutes || 15);
 const isProfitReached = realizedNetPnl >= targetProfit;
-const isTimedOut = holdHours >= maxHours;
+const isTimedOut = holdMinutes >= maxMins;
 if (!forceCloseAll && !isProfitReached && !isTimedOut) {
 remaining.push(pos);
 continue;
@@ -398,17 +394,21 @@ const exitReason = forceCloseAll
 ? 'Ручное принудительное закрытие'
 : isProfitReached
 ? 'Чистый профит +' + realizedNetPnl.toFixed(2) + ' USD за ' + holdSeconds + 'с (спред ' + currentSpreadPct.toFixed(3) + '%)'
-: 'Аварийный тайм-аут (' + holdHours.toFixed(1) + 'ч)';
+: 'Тайм-аут 15 мин (' + holdMinutes.toFixed(1) + ' мин) — освобождение маржи';
 if (pos.dryRun) {
-stats.wins++;
+if (realizedNetPnl >= 0) stats.wins++;
+else stats.aborts++;
 stats.totalPnl += realizedNetPnl;
 const buyId = getExId(pos.buyExName);
 const sellId = getExId(pos.sellExName);
 const halfPnl = realizedNetPnl / 2;
-if (paperBalances[buyId] !== undefined) paperBalances[buyId] = Math.max(0, paperBalances[buyId] + halfPnl);
-if (paperBalances[sellId] !== undefined) paperBalances[sellId] = Math.max(0, paperBalances[sellId] + halfPnl);
+if (paperBalances[buyId] !== undefined) paperBalances[buyId] = Math.max(0, Number((paperBalances[buyId] + halfPnl).toFixed(4)));
+if (paperBalances[sellId] !== undefined) paperBalances[sellId] = Math.max(0, Number((paperBalances[sellId] + halfPnl).toFixed(4)));
 savePaperBalances();
-addLog('ЗАКРЫТО (ТЕСТ)', pos.pair + ' (' + pos.route + ') | ' + exitReason + ' | Итог: ' + (realizedNetPnl >= 0 ? '+' : '') + realizedNetPnl.toFixed(2) + ' USD');
+addLog(
+isProfitReached ? 'ЗАКРЫТО (ТЕСТ +)' : 'ТАЙМ-АУТ (ТЕСТ)',
+pos.pair + ' (' + pos.route + ') | ' + exitReason + ' | Итог: ' + (realizedNetPnl >= 0 ? '+' : '') + realizedNetPnl.toFixed(2) + ' USD'
+);
 continue;
 }
 addLog('ВЫХОД', 'Закрытие ' + pos.coinAmount + ' ' + pos.pair + ' (' + exitReason + ')...');
@@ -419,9 +419,10 @@ buyEx.createMarketSellOrder(pos.buySymbol, pos.coinAmount, params1),
 sellEx.createMarketBuyOrder(pos.sellSymbol, pos.coinAmount, params2)
 ]);
 if (close1.status === 'fulfilled' && close2.status === 'fulfilled') {
-stats.wins++;
+if (realizedNetPnl >= 0) stats.wins++;
+else stats.aborts++;
 stats.totalPnl += realizedNetPnl;
-addLog('УСПЕХ ВЫХОДА', pos.pair + ' закрыт в плюс! Чистый итог сделки: ' + (realizedNetPnl >= 0 ? '+' : '') + realizedNetPnl.toFixed(2) + ' USD');
+addLog('УСПЕХ ВЫХОДА', pos.pair + ' закрыт! Чистый итог сделки: ' + (realizedNetPnl >= 0 ? '+' : '') + realizedNetPnl.toFixed(2) + ' USD');
 } else {
 addLog('ВНИМАНИЕ ВЫХОД', pos.pair + ': Одна из ног не закрылась автоматически (' + (close1.reason?.message || close2.reason?.message || 'ошибка API') + '). Проверьте позиции на бирже!');
 remaining.push(pos);
@@ -437,7 +438,6 @@ savePositions();
 isMonitoringExits = false;
 }
 }
-// Проверяем выход каждую 1 секунду, чтобы не упустить импульсное схождение спреда
 setInterval(() => monitorOpenPositions(false), 1000);
 // =========================================================================
 // ЦИКЛ ПОИСКА И ВХОДА В АРБИТРАЖНЫЕ СВЯЗКИ
@@ -448,12 +448,11 @@ if (Object.keys(exchanges).length < 2) {
 addLog('ОЖИДАНИЕ', 'Заполните API-ключи минимум для 2 бирж в .env (нужно для чтения стаканов).');
 return;
 }
-if (activePositions.length >= Number(botConfig.maxOpenPositions || 3)) {
+if (activePositions.length >= Number(botConfig.maxOpenPositions || 4)) {
 return;
 }
 isRunningCycle = true;
 try {
-// Используем прямой локальный сканер ликвидных пар как основной источник без задержек и лимитов
 let list = await scanLocalSpreads();
 if (!list.length) {
 const defaultWorker = ['https://', 'zlata-api.youlionchik.', 'workers.dev/'].join('');
@@ -465,7 +464,7 @@ list = json.data;
 }
 } catch (e) {}
 }
-const minSpread = Number(botConfig.minSpread || 0.25);
+const minSpread = Number(botConfig.minSpread || 0.22);
 const candidates = list.filter(r => {
 const activeFilters = Array.isArray(botConfig.filterType) ? botConfig.filterType : [botConfig.filterType || 'all'];
 const isAllMode = activeFilters.includes('all') || activeFilters.includes('current') || activeFilters.includes('scanner');
@@ -486,7 +485,7 @@ const sellEx = exchanges[sellExName];
 const buySymbol = getCcxtSymbol(target.pair, buyExName);
 const sellSymbol = getCcxtSymbol(target.pair, sellExName);
 cooldown.add(target.pair + target.route);
-setTimeout(() => cooldown.delete(target.pair + target.route), 15000);
+setTimeout(() => cooldown.delete(target.pair + target.route), 12000);
 // Шаг 1: Проверка аномального спреда и фандинга
 const fundingCheck = await checkFundingAndAnomaly(target, buyEx, buyExName, buySymbol, sellEx, sellExName, sellSymbol);
 if (!fundingCheck.safe) {
@@ -581,7 +580,7 @@ unrealizedPnl: Number((-entryFeesUsd).toFixed(3)),
 openedAt: Date.now()
 });
 savePositions();
-addLog('ВХОД (ТЕСТ)', target.pair + ' (' + target.route + ') | Спред: +' + realSpreadPct.toFixed(2) + '% | Ожид. профит: +' + expectedNetProfitUsd.toFixed(2) + ' USD | Мониторинг выхода в плюс...');
+addLog('ВХОД (ТЕСТ)', target.pair + ' (' + target.route + ') | Спред: +' + realSpreadPct.toFixed(2) + '% | Ожид. профит: +' + expectedNetProfitUsd.toFixed(2) + ' USD | Таймер выхода: 15 мин');
 isRunningCycle = false;
 return;
 }
@@ -619,7 +618,7 @@ unrealizedPnl: Number((-entryFeesUsd).toFixed(3)),
 openedAt: Date.now()
 });
 savePositions();
-addLog('ВХОД УСПЕШЕН', target.pair + ' открыт! Поставлен на 1-сек мониторинг выхода в чистый плюс.');
+addLog('ВХОД УСПЕШЕН', target.pair + ' открыт! Цель: выход в плюс или стоп по времени через 15 мин.');
 } else {
 stats.aborts++;
 addLog('ОШИБКА', 'Обе площадки отклонили ордер (проверьте баланс маржи или права API-ключей).');
@@ -635,7 +634,7 @@ addLog('СБОЙ', msg);
 isRunningCycle = false;
 }
 }
-setInterval(executeCycle, 2000);
+setInterval(executeCycle, 1500);
 // Приём конфигурации с сайта
 app.post('/api/bot/config', (req, res) => {
 const incoming = { ...req.body };
@@ -712,5 +711,5 @@ res.json({ ok: true, dryRun: botConfig.dryRun, balances, paperBalances });
 app.listen(process.env.PORT || 3001, () => {
 const port = process.env.PORT || 3001;
 const activeMarkets = Object.keys(exchanges).join(', ') || 'нет';
-addLog('СИСТЕМА', 'Торговое ядро ZLATA (Быстрый выход в плюс + Ликвидный сканер) запущено на порту ' + port + '. Активные рынки: ' + activeMarkets);
+addLog('СИСТЕМА', 'Торговое ядро ZLATA (15-мин оборот + Ликвидность от $1M) запущено на порту ' + port + '. Активные рынки: ' + activeMarkets);
 });
