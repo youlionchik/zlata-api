@@ -516,7 +516,13 @@ stats.aborts++;
 addLog('ОШИБКА', 'Обе площадки отклонили ордер (проверьте баланс маржи или права API-ключей).');
 }
 } catch (err) {
-addLog('СБОЙ', err.message);
+    const msg = String(err.message || '');
+    if (msg.includes('Unexpected token') || msg.includes('<!DOCTYPE') || msg.includes('<html')) {
+      addLog('API БИРЖИ', 'Биржа вернула HTML вместо JSON (временная блокировка или нет пары)');
+    } else {
+      addLog('СБОЙ', msg);
+    }
+
 } finally {
 isRunningCycle = false;
 }
