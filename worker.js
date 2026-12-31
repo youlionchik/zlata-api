@@ -47,9 +47,20 @@ function fetchJson(url) {
 const exchanges = {};
 
 if (process.env.BYBIT_KEY && process.env.BYBIT_SECRET) {
-  exchanges['Bybit Spot'] = new ccxt.bybit({ apiKey: process.env.BYBIT_KEY, secret: process.env.BYBIT_SECRET, options: { defaultType: 'spot' } });
-  exchanges['Bybit Perp'] = new ccxt.bybit({ apiKey: process.env.BYBIT_KEY, secret: process.env.BYBIT_SECRET, options: { defaultType: 'linear' } });
+  exchanges['Bybit Spot'] = new ccxt.bybit({
+    apiKey: process.env.BYBIT_KEY,
+    secret: process.env.BYBIT_SECRET,
+    enableRateLimit: true,
+    options: { defaultType: 'spot', adjustForTimeDifference: true, recvWindow: 20000 }
+  });
+  exchanges['Bybit Perp'] = new ccxt.bybit({
+    apiKey: process.env.BYBIT_KEY,
+    secret: process.env.BYBIT_SECRET,
+    enableRateLimit: true,
+    options: { defaultType: 'linear', adjustForTimeDifference: true, recvWindow: 20000 }
+  });
 }
+
 
 if (process.env.BINGX_API_KEY && process.env.BINGX_SECRET) {
   exchanges['BingX Spot'] = new ccxt.bingx({ apiKey: process.env.BINGX_API_KEY, secret: process.env.BINGX_SECRET, options: { defaultType: 'spot' } });
@@ -284,11 +295,18 @@ function startBybitWebSocket() {
     const wsUrl = ['wss://', 'stream.bybit.', 'com/v5/public/linear'].join('');
   const ws = new WebSocket(wsUrl);
 
+    let pingTimer = null;
   ws.on('open', () => {
     const args = WS_TOP_SYMBOLS.map(s => 'tickers.' + s);
     ws.send(JSON.stringify({ op: 'subscribe', args }));
-addLog('WS-ПОТОК', 'Bybit Perp WebSocket подключён (' + WS_TOP_SYMBOLS.length + ' пар в реальном времени)');
-});
+    pingTimer = setInterval(() => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ op: 'ping' }));
+      }
+    }, 20000);
+    addLog('WS-ПОТОК', 'Bybit Perp WebSocket подключён (' + WS_TOP_SYMBOLS.length + ' пар в реальном времени)');
+  });
+
 ws.on('message', (raw) => {
 try {
 const msg = JSON.parse(raw);
@@ -302,7 +320,11 @@ if (ask && bid) updateLiveQuote(sym, 'Bybit Perp', ask, bid);
 }
 } catch (e) {}
 });
-ws.on('close', () => setTimeout(startBybitWebSocket, 3000));
+  ws.on('close', () => {
+    clearInterval(pingTimer);
+    setTimeout(startBybitWebSocket, 3000);
+  });
+
 ws.on('error', () => {});
 }
 function startOkxWebSocket() {
