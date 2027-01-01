@@ -61,20 +61,19 @@ if (process.env.BYBIT_KEY && process.env.BYBIT_SECRET) {
   });
 }
 
-
 if (process.env.BINGX_API_KEY && process.env.BINGX_SECRET) {
-  exchanges['BingX Spot'] = new ccxt.bingx({ apiKey: process.env.BINGX_API_KEY, secret: process.env.BINGX_SECRET, options: { defaultType: 'spot' } });
-  exchanges['BingX Perp'] = new ccxt.bingx({ apiKey: process.env.BINGX_API_KEY, secret: process.env.BINGX_SECRET, options: { defaultType: 'swap' } });
+  exchanges['BingX Spot'] = new ccxt.bingx({ apiKey: process.env.BINGX_API_KEY, secret: process.env.BINGX_SECRET, enableRateLimit: true, options: { defaultType: 'spot' } });
+  exchanges['BingX Perp'] = new ccxt.bingx({ apiKey: process.env.BINGX_API_KEY, secret: process.env.BINGX_SECRET, enableRateLimit: true, options: { defaultType: 'swap' } });
 }
 
 if (process.env.PHEMEX_API_KEY && process.env.PHEMEX_SECRET) {
-  exchanges['Phemex Spot'] = new ccxt.phemex({ apiKey: process.env.PHEMEX_API_KEY, secret: process.env.PHEMEX_SECRET, options: { defaultType: 'spot' } });
-  exchanges['Phemex Perp'] = new ccxt.phemex({ apiKey: process.env.PHEMEX_API_KEY, secret: process.env.PHEMEX_SECRET, options: { defaultType: 'swap' } });
+  exchanges['Phemex Spot'] = new ccxt.phemex({ apiKey: process.env.PHEMEX_API_KEY, secret: process.env.PHEMEX_SECRET, enableRateLimit: true, options: { defaultType: 'spot' } });
+  exchanges['Phemex Perp'] = new ccxt.phemex({ apiKey: process.env.PHEMEX_API_KEY, secret: process.env.PHEMEX_SECRET, enableRateLimit: true, options: { defaultType: 'swap' } });
 }
 
 if (process.env.TOOBIT_API_KEY && process.env.TOOBIT_SECRET) {
-  exchanges['Toobit Spot'] = new ccxt.toobit({ apiKey: process.env.TOOBIT_API_KEY, secret: process.env.TOOBIT_SECRET, options: { defaultType: 'spot' } });
-  exchanges['Toobit Perp'] = new ccxt.toobit({ apiKey: process.env.TOOBIT_API_KEY, secret: process.env.TOOBIT_SECRET, options: { defaultType: 'swap' } });
+  exchanges['Toobit Spot'] = new ccxt.toobit({ apiKey: process.env.TOOBIT_API_KEY, secret: process.env.TOOBIT_SECRET, enableRateLimit: true, options: { defaultType: 'spot' } });
+  exchanges['Toobit Perp'] = new ccxt.toobit({ apiKey: process.env.TOOBIT_API_KEY, secret: process.env.TOOBIT_SECRET, enableRateLimit: true, options: { defaultType: 'swap' } });
 }
 
 if (process.env.OKX_KEY && process.env.OKX_SECRET && process.env.OKX_PASS) {
@@ -82,12 +81,14 @@ if (process.env.OKX_KEY && process.env.OKX_SECRET && process.env.OKX_PASS) {
     apiKey: process.env.OKX_KEY,
     secret: process.env.OKX_SECRET,
     password: process.env.OKX_PASS,
+    enableRateLimit: true,
     options: { defaultType: 'spot' }
   });
   exchanges['OKX Perp'] = new ccxt.okx({
     apiKey: process.env.OKX_KEY,
     secret: process.env.OKX_SECRET,
     password: process.env.OKX_PASS,
+    enableRateLimit: true,
     options: { defaultType: 'swap' }
   });
 }
@@ -110,14 +111,16 @@ let botConfig = {
   dryRun: true,
   filterType: 'all',
   allowedExchanges: ['Bybit', 'BingX', 'Phemex', 'Toobit', 'OKX', 'Hyperliquid'],
-  tradeSizePct: 15,
+  tradeSizeUsd: 25,
+  tradeSizePct: 25,
   minProfitUsd: 0.10,
   maxSlippagePct: 0.08,
-  maxSafeSpreadPct: 10.0,
-  maxNegativeFundingPct: -0.15,
-  exitSpreadThresholdPct: 0.05,
-  maxOpenPositions: 10,
-  maxHoldMinutes: 90
+  minEntrySpreadPct: 0.65,
+  maxSafeSpreadPct: 2.20,
+  maxNegativeFundingPct: -0.10,
+  stopLossSpreadExpandPct: 0.55,
+  maxOpenPositions: 8,
+  maxHoldMinutes: 60
 };
 
 let paperBalances = {
@@ -153,8 +156,6 @@ let isMonitoringExits = false;
 let activePositions = [];
 let lastLocalScanCache = { ts: 0, data: [] };
 
-// Потоковая карта котировок в реальном времени (WebSocket + фоновый REST)
-// Структура: liveOrderbooks['BTC/USDT']['Bybit Perp'] = { ask, bid, ts }
 const liveOrderbooks = {};
 let wsTriggerTimer = null;
 
@@ -251,7 +252,7 @@ function calcExitVWAPByCoins(levels, targetCoins) {
 }
 
 // =========================================================================
-// ПОТОКОВЫЙ WEBSOCKET-ДВИЖОК (BYBIT + OKX) ДЛЯ МГНОВЕННОЙ РЕАКЦИИ ЗА 15 МС
+// ПОТОКОВЫЙ WEBSOCKET-ДВИЖОК (BYBIT + OKX + BINGX)
 // =========================================================================
 const WS_TOP_SYMBOLS = [
   'BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT', 'DOGEUSDT', 'SUIUSDT',
@@ -265,20 +266,20 @@ function updateLiveQuote(pair, marketName, ask, bid) {
   if (!liveOrderbooks[pair]) liveOrderbooks[pair] = {};
   liveOrderbooks[pair][marketName] = { ask, bid, ts: Date.now() };
 
-  // Мгновенно проверяем, не возник ли спред >= 0.45% с другой биржей
   if (!botConfig.active || isRunningCycle || !isExchangeAllowed(marketName)) return;
   const quotes = liveOrderbooks[pair];
   for (const [otherMarket, otherQ] of Object.entries(quotes)) {
     if (otherMarket === marketName || !isExchangeAllowed(otherMarket)) continue;
     if (Date.now() - otherQ.ts > 5000) continue;
     if (marketName.split(' ')[0] === otherMarket.split(' ')[0]) continue;
-    if (!marketName.includes('Perp') && !otherMarket.includes('Perp')) continue;
+    // Только межбиржевой Perp <-> Perp
+    if (!marketName.includes('Perp') || !otherMarket.includes('Perp')) continue;
 
     const spread1 = ((otherQ.bid - ask) / ask) * 100;
     const spread2 = ((bid - otherQ.ask) / otherQ.ask) * 100;
     const maxSp = Math.max(spread1, spread2);
 
-    if (maxSp >= 0.45 && maxSp <= 4.0 && !cooldown.has(pair + marketName + otherMarket)) {
+    if (maxSp >= 0.65 && maxSp <= 2.20 && !cooldown.has(pair + marketName + otherMarket)) {
       if (!wsTriggerTimer) {
         wsTriggerTimer = setTimeout(() => {
           wsTriggerTimer = null;
@@ -292,21 +293,19 @@ function updateLiveQuote(pair, marketName, ask, bid) {
 
 function startBybitWebSocket() {
   if (!exchanges['Bybit Perp']) return;
-    const wsUrl = ['wss://', 'stream.bybit.', 'com/v5/public/linear'].join('');
-  const ws = new WebSocket(wsUrl);
-
-    let pingTimer = null;
-  ws.on('open', () => {
-    const args = WS_TOP_SYMBOLS.map(s => 'tickers.' + s);
-    ws.send(JSON.stringify({ op: 'subscribe', args }));
-    pingTimer = setInterval(() => {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ op: 'ping' }));
-      }
-    }, 20000);
-    addLog('WS-ПОТОК', 'Bybit Perp WebSocket подключён (' + WS_TOP_SYMBOLS.length + ' пар в реальном времени)');
-  });
-
+  const wsUrl = ['wss://', 'stream.bybit.', 'com/v5/public/linear'].join('');
+const ws = new WebSocket(wsUrl);
+let pingTimer = null;
+ws.on('open', () => {
+const args = WS_TOP_SYMBOLS.map(s => 'tickers.' + s);
+ws.send(JSON.stringify({ op: 'subscribe', args }));
+pingTimer = setInterval(() => {
+if (ws.readyState === WebSocket.OPEN) {
+ws.send(JSON.stringify({ op: 'ping' }));
+}
+}, 20000);
+addLog('WS-ПОТОК', 'Bybit Perp WebSocket подключён (' + WS_TOP_SYMBOLS.length + ' пар)');
+});
 ws.on('message', (raw) => {
 try {
 const msg = JSON.parse(raw);
@@ -320,33 +319,33 @@ if (ask && bid) updateLiveQuote(sym, 'Bybit Perp', ask, bid);
 }
 } catch (e) {}
 });
-  ws.on('close', () => {
-    clearInterval(pingTimer);
-    setTimeout(startBybitWebSocket, 3000);
-  });
-
+ws.on('close', () => {
+clearInterval(pingTimer);
+setTimeout(startBybitWebSocket, 3000);
+});
 ws.on('error', () => {});
 }
 function startOkxWebSocket() {
 if (!exchanges['OKX Perp']) return;
-  const wsUrl = ['wss://', 'ws.okx.', 'com:8443/ws/v5/public'].join('');
-  const ws = new WebSocket(wsUrl);
+const wsUrl = ['wss://', 'ws.okx.', 'com:8443/ws/v5/public'].join('');
+const ws = new WebSocket(wsUrl);
 ws.on('open', () => {
 const args = WS_TOP_SYMBOLS.map(s => ({
 channel: 'bbo-tbt',
 instId: s.replace('USDT', '-USDT-SWAP')
 }));
 ws.send(JSON.stringify({ op: 'subscribe', args }));
-addLog('WS-ПОТОК', 'OKX Perp WebSocket подключён (поток лучшего стакана BBO)');
+addLog('WS-ПОТОК', 'OKX Perp WebSocket подключён (поток BBO)');
 });
 ws.on('message', (raw) => {
 try {
 const msg = JSON.parse(raw);
 if (msg.arg?.channel === 'bbo-tbt' && Array.isArray(msg.data) && msg.data[0]) {
-const d = msg.data[0];
-const sym = msg.arg.instId.replace('-USDT-SWAP', '/USDT');
-const ask = d.asks?.[0]?.[0] ? Number(d.asks[0][0]) : 0;
-const bid = d.bids?.[0]?.[0] ? Number(d.bids[0][0]) : 0;
+  const d = msg.data[0];
+  const sym = msg.arg.instId.replace('-USDT-SWAP', '/USDT');
+  const ask = d.asks?.[0]?.[0] ? Number(d.asks[0][0]) : 0;
+  const bid = d.bids?.[0]?.[0] ? Number(d.bids[0][0]) : 0;
+
 if (ask && bid) updateLiveQuote(sym, 'OKX Perp', ask, bid);
 }
 } catch (e) {}
@@ -355,61 +354,54 @@ ws.on('close', () => setTimeout(startOkxWebSocket, 3000));
 ws.on('error', () => {});
 }
 function startBingxWebSocket() {
-  if (!exchanges['BingX Perp']) return;
-    const wsUrl = ['wss://', 'open-api-swap.', 'bingx.com', '/swap-market'].join('');
-  const ws = new WebSocket(wsUrl);
-
-  ws.on('open', () => {
-    WS_TOP_SYMBOLS.forEach((s, idx) => {
-      const symbol = s.replace('USDT', '-USDT');
-      ws.send(JSON.stringify({
-        id: 'bingx-' + idx,
-        reqType: 'sub',
-        dataType: symbol + '@bookTicker'
-      }));
-    });
-    addLog('WS-ПОТОК', 'BingX Perp WebSocket подключён (' + WS_TOP_SYMBOLS.length + ' пар @bookTicker в реальном времени)');
-  });
-
-  ws.on('message', (raw) => {
-    try {
-      // BingX отправляет сообщения в формате GZIP
-      let text = '';
-      if (Buffer.isBuffer(raw)) {
-        try {
-          text = zlib.gunzipSync(raw).toString('utf8');
-        } catch (e) {
-          text = raw.toString('utf8');
-        }
-      } else {
-        text = String(raw);
-      }
-
-      if (text === 'Ping') {
-        ws.send('Pong');
-        return;
-      }
-
-      const msg = JSON.parse(text);
-      if (msg.dataType && msg.dataType.endsWith('@bookTicker') && msg.data) {
-        const d = msg.data;
-        const sym = msg.dataType.replace('@bookTicker', '').replace('-USDT', '/USDT');
-        const ask = d.a ? Number(d.a) : 0;
-        const bid = d.b ? Number(d.b) : 0;
-        if (ask && bid) updateLiveQuote(sym, 'BingX Perp', ask, bid);
-      }
-    } catch (e) {}
-  });
-
-  ws.on('close', () => setTimeout(startBingxWebSocket, 3000));
-  ws.on('error', () => {});
+if (!exchanges['BingX Perp']) return;
+const wsUrl = ['wss://', 'open-api-swap.', 'bingx.com', '/swap-market'].join('');
+const ws = new WebSocket(wsUrl);
+ws.on('open', () => {
+WS_TOP_SYMBOLS.forEach((s, idx) => {
+const symbol = s.replace('USDT', '-USDT');
+ws.send(JSON.stringify({
+id: 'bingx-' + idx,
+reqType: 'sub',
+dataType: symbol + '@bookTicker'
+}));
+});
+addLog('WS-ПОТОК', 'BingX Perp WebSocket подключён (' + WS_TOP_SYMBOLS.length + ' пар @bookTicker)');
+});
+ws.on('message', (raw) => {
+try {
+let text = '';
+if (Buffer.isBuffer(raw)) {
+try {
+text = zlib.gunzipSync(raw).toString('utf8');
+} catch (e) {
+text = raw.toString('utf8');
 }
-
+} else {
+text = String(raw);
+}
+if (text === 'Ping') {
+ws.send('Pong');
+return;
+}
+const msg = JSON.parse(text);
+if (msg.dataType && msg.dataType.endsWith('@bookTicker') && msg.data) {
+const d = msg.data;
+const sym = msg.dataType.replace('@bookTicker', '').replace('-USDT', '/USDT');
+const ask = d.a ? Number(d.a) : 0;
+const bid = d.b ? Number(d.b) : 0;
+if (ask && bid) updateLiveQuote(sym, 'BingX Perp', ask, bid);
+}
+} catch (e) {}
+});
+ws.on('close', () => setTimeout(startBingxWebSocket, 3000));
+ws.on('error', () => {});
+}
 // =========================================================================
-// ГИБРИДНЫЙ СКАНЕР (ОБЪЕДИНЯЕТ WEBSOCKET-ПОТОК И REST-ТИКЕРЫ ВСЕХ БИРЖ)
+// ГИБРИДНЫЙ СКАНЕР (ТОЛЬКО МЕЖБИРЖЕВОЙ PERP <-> PERP, СПРЕД 0.65% - 2.20%)
 // =========================================================================
 async function refreshRestTickersBackground() {
-const activeMarkets = Object.keys(exchanges).filter(name => isExchangeAllowed(name));
+const activeMarkets = Object.keys(exchanges).filter(name => isExchangeAllowed(name) && name.includes('Perp'));
 if (activeMarkets.length < 2) return;
 await Promise.allSettled(
 activeMarkets.map(async (marketName) => {
@@ -420,24 +412,19 @@ const tickers = await ex.fetchTickers();
 for (const [rawSym, t] of Object.entries(tickers || {})) {
 let normPair = null;
 if (marketName.includes('Hyperliquid')) {
-if (rawSym.endsWith('/USDC:USDC') || rawSym.endsWith('/USDC')) {
+if (rawSym.endsWith('/USDC:USDC')) {
 normPair = rawSym.split('/')[0] + '/USDT';
 }
-} else if (marketName.includes('Perp')) {
-if (rawSym.endsWith('/USDT:USDT')) {
+} else if (rawSym.endsWith('/USDT:USDT')) {
 normPair = rawSym.replace(':USDT', '');
-}
-} else if (rawSym.endsWith('/USDT')) {
-normPair = rawSym;
 }
 if (!normPair) continue;
 const ask = Number(t.ask || 0);
 const bid = Number(t.bid || 0);
 const vol = Number(t.quoteVolume || 0);
 if (ask <= 0 || bid <= 0) continue;
-if (vol > 0 && vol < 200000) continue;
+if (vol > 0 && vol < 300000) continue;
 if (!liveOrderbooks[normPair]) liveOrderbooks[normPair] = {};
-// Не перезаписываем свежий WebSocket-тик устаревшим REST-запросом
 const existing = liveOrderbooks[normPair][marketName];
 if (!existing || Date.now() - existing.ts > 1500) {
 liveOrderbooks[normPair][marketName] = { ask, bid, ts: Date.now() };
@@ -454,8 +441,10 @@ await refreshRestTickersBackground();
 }
 const results = [];
 const now = Date.now();
+const minSp = Number(botConfig.minEntrySpreadPct || 0.65);
+const maxSp = Number(botConfig.maxSafeSpreadPct || 2.20);
 for (const [pair, marketObj] of Object.entries(liveOrderbooks)) {
-const entries = Object.entries(marketObj).filter(([m, q]) => isExchangeAllowed(m) && now - q.ts < 8000);
+const entries = Object.entries(marketObj).filter(([m, q]) => isExchangeAllowed(m) && m.includes('Perp') && now - q.ts < 8000);
 if (entries.length < 2) continue;
 for (let i = 0; i < entries.length; i++) {
 for (let j = 0; j < entries.length; j++) {
@@ -465,21 +454,15 @@ const [sellMarket, sellLeg] = entries[j];
 const buyBaseEx = buyMarket.split(' ')[0];
 const sellBaseEx = sellMarket.split(' ')[0];
 if (buyBaseEx === sellBaseEx) continue;
-if (!buyMarket.includes('Perp') && !sellMarket.includes('Perp')) continue;
 const spreadPct = ((sellLeg.bid - buyLeg.ask) / buyLeg.ask) * 100;
-if (spreadPct >= 0.45 && spreadPct <= 4.0) {
-const bPerp = buyMarket.includes('Perp');
-const sPerp = sellMarket.includes('Perp');
-let type = 'c_c';
-if (bPerp && sPerp) type = 'f_f';
-else if (bPerp || sPerp) type = 'f_c';
+if (spreadPct >= minSp && spreadPct <= maxSp) {
 results.push({
 pair,
 route: buyMarket + ' → ' + sellMarket,
 buyPrice: buyLeg.ask,
 sellPrice: sellLeg.bid,
 spread: Number(spreadPct.toFixed(3)),
-type,
+type: 'f_f',
 source: 'hybrid-ws'
 });
 }
@@ -491,7 +474,7 @@ lastLocalScanCache = { ts: now, data: results };
 return results;
 }
 // =========================================================================
-// МОДУЛЬ ВЫХОДА: МГНОВЕННЫЙ ПЛЮС ЛИБО ЗАКРЫТИЕ ПО ТАЙМ-АУТУ 90 МИНУТ
+// МОДУЛЬ ВЫХОДА: ТЕЙК-ПРОФИТ + ЗАЩИТНЫЙ СТОП-ЛОСС ПРИ РАСШИРЕНИИ СПРЕДА
 // =========================================================================
 async function monitorOpenPositions(forceCloseAll = false) {
 if (isMonitoringExits || activePositions.length === 0) return;
@@ -516,6 +499,9 @@ if (!exitBid1 || !exitAsk2) {
 remaining.push(pos);
 continue;
 }
+const entrySpreadPct = pos.entryBuyPrice
+? ((pos.entrySellPrice - pos.entryBuyPrice) / pos.entryBuyPrice) * 100
+: 0.65;
 const currentSpreadPct = ((exitAsk2 - exitBid1) / exitBid1) * 100;
 const holdMinutes = (Date.now() - pos.openedAt) / (1000 * 60);
 const holdSeconds = Math.round((Date.now() - pos.openedAt) / 1000);
@@ -526,19 +512,23 @@ const exitFeesUsd = pos.tradeSizeUsd * (exitFeePct / 100);
 const realizedNetPnl = pnlLeg1 + pnlLeg2 - pos.entryFeesUsd - exitFeesUsd;
 pos.currentSpreadPct = Number(currentSpreadPct.toFixed(3));
 pos.unrealizedPnl = Number(realizedNetPnl.toFixed(3));
-const targetProfit = Number(botConfig.minProfitUsd || 0.05);
-const maxMins = Number(botConfig.maxHoldMinutes || 90);
+const targetProfit = Math.max(0.08, Number(botConfig.minProfitUsd || 0.10));
+const maxMins = Number(botConfig.maxHoldMinutes || 60);
+const maxExpand = Number(botConfig.stopLossSpreadExpandPct || 0.55);
 const isProfitReached = realizedNetPnl >= targetProfit;
+const isStopLoss = (currentSpreadPct - entrySpreadPct) >= maxExpand;
 const isTimedOut = holdMinutes >= maxMins;
-if (!forceCloseAll && !isProfitReached && !isTimedOut) {
+if (!forceCloseAll && !isProfitReached && !isStopLoss && !isTimedOut) {
 remaining.push(pos);
 continue;
 }
 const exitReason = forceCloseAll
 ? 'Ручное принудительное закрытие'
 : isProfitReached
-? 'Чистый профит +' + realizedNetPnl.toFixed(2) + ' USD за ' + holdSeconds + 'с (спред ' + currentSpreadPct.toFixed(3) + '%)'
-: 'Тайм-аут ' + maxMins + ' мин (' + holdMinutes.toFixed(1) + ' мин) — освобождение маржи';
+? 'Тейк-профит +' + realizedNetPnl.toFixed(2) + ' USD за ' + holdSeconds + 'с (спред ' + currentSpreadPct.toFixed(3) + '%)'
+: isStopLoss
+? 'Стоп-лосс: спред расширился на +' + (currentSpreadPct - entrySpreadPct).toFixed(2) + '% (' + currentSpreadPct.toFixed(2) + '%)'
+: 'Тайм-аут ' + maxMins + ' мин';
 if (pos.dryRun) {
 if (realizedNetPnl >= 0) stats.wins++;
 else stats.aborts++;
@@ -550,7 +540,7 @@ if (paperBalances[buyId] !== undefined) paperBalances[buyId] = Math.max(0, Numbe
 if (paperBalances[sellId] !== undefined) paperBalances[sellId] = Math.max(0, Number((paperBalances[sellId] + halfPnl).toFixed(4)));
 savePaperBalances();
 addLog(
-isProfitReached ? 'ЗАКРЫТО (ТЕСТ +)' : 'ТАЙМ-АУТ (ТЕСТ)',
+isProfitReached ? 'ЗАКРЫТО (ТЕСТ +)' : isStopLoss ? 'СТОП-ЛОСС (ТЕСТ)' : 'ТАЙМ-АУТ (ТЕСТ)',
 pos.pair + ' (' + pos.route + ') | ' + exitReason + ' | Итог: ' + (realizedNetPnl >= 0 ? '+' : '') + realizedNetPnl.toFixed(2) + ' USD'
 );
 continue;
@@ -566,9 +556,9 @@ if (close1.status === 'fulfilled' && close2.status === 'fulfilled') {
 if (realizedNetPnl >= 0) stats.wins++;
 else stats.aborts++;
 stats.totalPnl += realizedNetPnl;
-addLog('УСПЕХ ВЫХОДА', pos.pair + ' закрыт! Чистый итог сделки: ' + (realizedNetPnl >= 0 ? '+' : '') + realizedNetPnl.toFixed(2) + ' USD');
+addLog('УСПЕХ ВЫХОДА', pos.pair + ' закрыт! Чистый итог: ' + (realizedNetPnl >= 0 ? '+' : '') + realizedNetPnl.toFixed(2) + ' USD');
 } else {
-addLog('ВНИМАНИЕ ВЫХОД', pos.pair + ': Одна из ног не закрылась автоматически (' + (close1.reason?.message || close2.reason?.message || 'ошибка API') + '). Проверьте позиции на бирже!');
+addLog('ВНИМАНИЕ ВЫХОД', pos.pair + ': Одна из ног не закрылась автоматически (' + (close1.reason?.message || close2.reason?.message || 'ошибка API') + ')!');
 remaining.push(pos);
 }
 } catch (err) {
@@ -584,21 +574,18 @@ isMonitoringExits = false;
 }
 setInterval(() => monitorOpenPositions(false), 1000);
 // =========================================================================
-// ПАРАЛЛЕЛЬНЫЙ КОНВЕЙЕР ВХОДА В СДЕЛКУ (ЭКОНОМИЯ ~300-500 МС)
+// ПАРАЛЛЕЛЬНЫЙ КОНВЕЙЕР ВХОДА В СДЕЛКУ
 // =========================================================================
 async function executeCycle() {
 if (!botConfig.active || isRunningCycle) return;
 if (Object.keys(exchanges).length < 2) return;
-if (activePositions.length >= Number(botConfig.maxOpenPositions || 10)) return;
+if (activePositions.length >= Number(botConfig.maxOpenPositions || 8)) return;
 isRunningCycle = true;
 const startMs = Date.now();
 try {
 const list = await scanLocalSpreads();
-const minSpread = Number(botConfig.minSpread || 0.45);
+const minSpread = Number(botConfig.minEntrySpreadPct || 0.65);
 const candidates = list.filter(r => {
-const activeFilters = Array.isArray(botConfig.filterType) ? botConfig.filterType : [botConfig.filterType || 'all'];
-const isAllMode = activeFilters.includes('all') || activeFilters.includes('current') || activeFilters.includes('scanner');
-if (!isAllMode && !activeFilters.includes(r.type)) return false;
 if (Number(r.spread) < minSpread) return false;
 const [buyEx, sellEx] = r.route.split(/→|->/).map(s => s.trim());
 const alreadyOpen = activePositions.some(p => p.pair === r.pair);
@@ -615,32 +602,25 @@ const sellEx = exchanges[sellExName];
 const buySymbol = getCcxtSymbol(target.pair, buyExName);
 const sellSymbol = getCcxtSymbol(target.pair, sellExName);
 cooldown.add(target.pair + target.route);
-setTimeout(() => cooldown.delete(target.pair + target.route), 30000);
-// ОДИН ПАРАЛЛЕЛЬНЫЙ ПАКЕТ ЗАПРОСОВ: стаканы + фандинг + балансы одновременно!
+setTimeout(() => cooldown.delete(target.pair + target.route), 45000);
 const [buyBook, sellBook, frBuyRes, frSellRes, buyBalRes, sellBalRes] = await Promise.all([
 buyEx.fetchOrderBook(buySymbol, 10),
 sellEx.fetchOrderBook(sellSymbol, 10),
-buyExName.includes('Perp') && typeof buyEx.fetchFundingRate === 'function'
-? buyEx.fetchFundingRate(buySymbol).catch(() => null)
-: Promise.resolve(null),
-sellExName.includes('Perp') && typeof sellEx.fetchFundingRate === 'function'
-? sellEx.fetchFundingRate(sellSymbol).catch(() => null)
-: Promise.resolve(null),
+typeof buyEx.fetchFundingRate === 'function' ? buyEx.fetchFundingRate(buySymbol).catch(() => null) : Promise.resolve(null),
+typeof sellEx.fetchFundingRate === 'function' ? sellEx.fetchFundingRate(sellSymbol).catch(() => null) : Promise.resolve(null),
 !botConfig.dryRun ? buyEx.fetchBalance() : Promise.resolve(null),
 !botConfig.dryRun ? sellEx.fetchBalance() : Promise.resolve(null)
 ]);
-// 1. Проверка фандинга
 let netFundingPct = 0;
 if (frBuyRes) netFundingPct -= Number(frBuyRes?.fundingRate || 0) * 100;
 if (frSellRes) netFundingPct += Number(frSellRes?.fundingRate || 0) * 100;
-const maxNegFunding = Number(botConfig.maxNegativeFundingPct || -0.15);
+const maxNegFunding = Number(botConfig.maxNegativeFundingPct || -0.10);
 if (netFundingPct < maxNegFunding) {
 stats.aborts++;
 addLog('ЗАЩИТА ФАНДИНГ', target.pair + ': Невыгодный фандинг ' + netFundingPct.toFixed(3) + '%');
 isRunningCycle = false;
 return;
 }
-// 2. Проверка маржи (фиксированные USDT)
 const buyQuote = getQuoteCurrency(buyExName);
 const sellQuote = getQuoteCurrency(sellExName);
 const buyId = getExId(buyExName);
@@ -663,13 +643,12 @@ freeSellUsd = Number(sellBalRes?.[sellQuote]?.free || 0);
 const minAvailableUsd = Math.min(freeBuyUsd, freeSellUsd);
 const requestedUsd = Number(botConfig.tradeSizeUsd || botConfig.tradeSizePct) > 0
 ? Number(botConfig.tradeSizeUsd || botConfig.tradeSizePct)
-: 15;
+: 25;
 const tradeSizeUsd = Math.min(requestedUsd, Number(process.env.MAX_TRADE_USD || 500));
 if (tradeSizeUsd < 10 || minAvailableUsd < tradeSizeUsd * 1.02) {
 isRunningCycle = false;
 return;
 }
-// 3. Проверка глубины стакана VWAP
 const buyCheck = calcOrderBookVWAP(buyBook.asks, tradeSizeUsd, true);
 const sellCheck = calcOrderBookVWAP(sellBook.bids, tradeSizeUsd, false);
 if (!buyCheck || !sellCheck) {
@@ -683,14 +662,18 @@ addLog('ОТМЕНА', target.pair + ': Проскальзывание (' + buyC
 isRunningCycle = false;
 return;
 }
-// 4. Расчёт чистого профита
 const realSpreadPct = ((sellCheck.vwap - buyCheck.vwap) / buyCheck.vwap) * 100;
+if (realSpreadPct < minSpread) {
+isRunningCycle = false;
+return;
+}
 const roundTripFeePct = (getExactFeePct(buyExName) + getExactFeePct(sellExName)) * 2;
 const roundTripFeesUsd = tradeSizeUsd * (roundTripFeePct / 100);
 const expectedNetProfitUsd = (tradeSizeUsd * (realSpreadPct / 100)) - roundTripFeesUsd;
-if (expectedNetProfitUsd < botConfig.minProfitUsd) {
+const effectiveMinProfit = Math.max(0.08, Number(botConfig.minProfitUsd || 0.10));
+if (expectedNetProfitUsd < effectiveMinProfit) {
 stats.aborts++;
-addLog('ЗАЩИТА', target.pair + ': Чистый профит ' + expectedNetProfitUsd.toFixed(2) + ' USD < ' + botConfig.minProfitUsd + ' USD');
+addLog('ЗАЩИТА', target.pair + ': Чистый профит ' + expectedNetProfitUsd.toFixed(2) + ' USD < ' + effectiveMinProfit.toFixed(2) + ' USD');
 isRunningCycle = false;
 return;
 }
@@ -721,7 +704,6 @@ addLog('ВХОД (ТЕСТ)', target.pair + ' (' + target.route + ') | +' + real
 isRunningCycle = false;
 return;
 }
-// 5. Мгновенная параллельная отправка обоих ордеров
 addLog('ОРДЕР', 'Вход ' + coinAmount + ' ' + target.pair + ' (' + buyExName + ' -> ' + sellExName + ') за ' + latencyMs + ' мс...');
 const [buyOrder, sellOrder] = await Promise.allSettled([
 buyEx.createMarketBuyOrder(buySymbol, coinAmount),
@@ -755,10 +737,10 @@ unrealizedPnl: Number((-entryFeesUsd).toFixed(3)),
 openedAt: Date.now()
 });
 savePositions();
-addLog('ВХОД УСПЕШЕН', target.pair + ' открыт за ' + (Date.now() - startMs) + ' мс! Цель: выход в плюс или тайм-аут ' + Number(botConfig.maxHoldMinutes || 90) + ' мин.');
+addLog('ВХОД УСПЕШЕН', target.pair + ' открыт за ' + (Date.now() - startMs) + ' мс! Цель: +' + effectiveMinProfit.toFixed(2) + ' USD.');
 } else {
 stats.aborts++;
-addLog('ОШИБКА', 'Обе площадки отклонили ордер (проверьте баланс маржи или права API-ключей).');
+addLog('ОШИБКА', 'Обе площадки отклонили ордер.');
 }
 } catch (err) {
 addLog('СБОЙ', err.message);
@@ -772,8 +754,10 @@ app.post('/api/bot/config', (req, res) => {
 const incoming = { ...req.body };
 delete incoming.maxOpenPositions;
 delete incoming.maxHoldMinutes;
+delete incoming.minEntrySpreadPct;
+delete incoming.maxSafeSpreadPct;
 if (!incoming.tradeSizePct || Number(incoming.tradeSizePct) <= 0) {
-incoming.tradeSizePct = 15;
+incoming.tradeSizePct = 25;
 }
 botConfig = { ...botConfig, ...incoming };
 const connected = [...new Set(Object.keys(exchanges).map(k => k.split(' ')[0]))];
@@ -789,6 +773,23 @@ paperBalances,
 localOpportunitiesCount: lastLocalScanCache.data.length,
 connectedKeys: Object.keys(exchanges)
 });
+});
+// Сброс статистики симуляции и восстановление стартовых депозитов
+app.post('/api/bot/reset-stats', (req, res) => {
+stats = { wins: 0, aborts: 0, totalPnl: 0 };
+if (req.body && req.body.resetBalances) {
+paperBalances = {
+bybit: Number(req.body.defaultAmount || 100),
+okx: Number(req.body.defaultAmount || 100),
+bingx: Number(req.body.defaultAmount || 100),
+phemex: Number(req.body.defaultAmount || 100),
+toobit: Number(req.body.defaultAmount || 100),
+hyperliquid: Number(req.body.defaultAmount || 100)
+};
+savePaperBalances();
+}
+addLog('СБРОС', 'Статистика сделок и счётчик PnL обнулены.');
+res.json({ ok: true, stats, paperBalances });
 });
 app.get('/api/local-scanner', async (req, res) => {
 const data = await scanLocalSpreads();
@@ -839,8 +840,7 @@ res.json({ ok: true, dryRun: botConfig.dryRun, balances, paperBalances });
 app.listen(process.env.PORT || 3001, async () => {
 const port = process.env.PORT || 3001;
 const activeMarkets = Object.keys(exchanges).join(', ') || 'нет';
-addLog('СИСТЕМА', 'Турбо-ядро ZLATA (WebSocket + Параллельный конвейер) запущено на порту ' + port + '. Рынки: ' + activeMarkets);
-// Предзагрузка рынков один раз при старте (экономит ~300 мс на каждой сделке)
+addLog('СИСТЕМА', 'Турбо-ядро ZLATA v2 (Perp↔Perp 0.65–2.20% + Стоп-лосс) запущено на порту ' + port + '. Рынки: ' + activeMarkets);
 await Promise.allSettled(Object.values(exchanges).map(ex => ex.loadMarkets()));
 startBybitWebSocket();
 startOkxWebSocket();
