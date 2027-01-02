@@ -14,6 +14,28 @@ app.use(express.json());
 
 const POSITIONS_FILE = path.join(__dirname, 'positions.json');
 const PAPER_BALANCES_FILE = path.join(__dirname, 'paper_balances.json');
+const HISTORY_FILE = path.join(__dirname, 'history.json');
+let tradeHistory = [];
+
+try {
+  if (fs.existsSync(HISTORY_FILE)) {
+    tradeHistory = JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf8')) || [];
+  }
+} catch (e) {
+  tradeHistory = [];
+}
+
+function recordTradeHistory(entry) {
+  tradeHistory.unshift({
+    id: Date.now(),
+    time: new Date().toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }),
+    ...entry
+  });
+  if (tradeHistory.length > 50) tradeHistory.pop();
+  try {
+    fs.writeFileSync(HISTORY_FILE, JSON.stringify(tradeHistory, null, 2));
+  } catch (e) {}
+}
 
 function fetchJson(url) {
   const parseSafe = (text) => {
@@ -539,6 +561,13 @@ const halfPnl = realizedNetPnl / 2;
 if (paperBalances[buyId] !== undefined) paperBalances[buyId] = Math.max(0, Number((paperBalances[buyId] + halfPnl).toFixed(4)));
 if (paperBalances[sellId] !== undefined) paperBalances[sellId] = Math.max(0, Number((paperBalances[sellId] + halfPnl).toFixed(4)));
 savePaperBalances();
+        recordTradeHistory({
+          type: 'Арбитраж: ' + pos.pair,
+          amount: Number(realizedNetPnl.toFixed(2)),
+          network: pos.route + ' (ТЕСТ)',
+          status: 'Выполнено'
+        });
+
 addLog(
 isProfitReached ? 'ЗАКРЫТО (ТЕСТ +)' : isStopLoss ? 'СТОП-ЛОСС (ТЕСТ)' : 'ТАЙМ-АУТ (ТЕСТ)',
 pos.pair + ' (' + pos.route + ') | ' + exitReason + ' | Итог: ' + (realizedNetPnl >= 0 ? '+' : '') + realizedNetPnl.toFixed(2) + ' USD'
@@ -556,6 +585,13 @@ if (close1.status === 'fulfilled' && close2.status === 'fulfilled') {
 if (realizedNetPnl >= 0) stats.wins++;
 else stats.aborts++;
 stats.totalPnl += realizedNetPnl;
+        recordTradeHistory({
+          type: 'Арбитраж: ' + pos.pair,
+          amount: Number(realizedNetPnl.toFixed(2)),
+          network: pos.route + ' (LIVE)',
+          status: 'Выполнено'
+        });
+
 addLog('УСПЕХ ВЫХОДА', pos.pair + ' закрыт! Чистый итог: ' + (realizedNetPnl >= 0 ? '+' : '') + realizedNetPnl.toFixed(2) + ' USD');
 } else {
 addLog('ВНИМАНИЕ ВЫХОД', pos.pair + ': Одна из ног не закрылась автоматически (' + (close1.reason?.message || close2.reason?.message || 'ошибка API') + ')!');
@@ -765,32 +801,41 @@ res.json({ ok: true, config: botConfig, exchanges: connected, activePositionsCou
 });
 app.get('/api/bot/status', (req, res) => {
 res.json({
-config: botConfig,
-stats,
-logs,
-activePositions,
-paperBalances,
-localOpportunitiesCount: lastLocalScanCache.data.length,
-connectedKeys: Object.keys(exchanges)
+  config: botConfig,
+  stats,
+  logs,
+  activePositions,
+  tradeHistory,
+  paperBalances,
+  localOpportunitiesCount: lastLocalScanCache.data.length,
+  connectedKeys: Object.keys(exchanges)
 });
+
 });
-// Сброс статистики симуляции и восстановление стартовых депозитов
+// Сброс статистики симуляции и истории транзакций
 app.post('/api/bot/reset-stats', (req, res) => {
-stats = { wins: 0, aborts: 0, totalPnl: 0 };
-if (req.body && req.body.resetBalances) {
-paperBalances = {
-bybit: Number(req.body.defaultAmount || 100),
-okx: Number(req.body.defaultAmount || 100),
-bingx: Number(req.body.defaultAmount || 100),
-phemex: Number(req.body.defaultAmount || 100),
-toobit: Number(req.body.defaultAmount || 100),
-hyperliquid: Number(req.body.defaultAmount || 100)
-};
-savePaperBalances();
-}
-addLog('СБРОС', 'Статистика сделок и счётчик PnL обнулены.');
-res.json({ ok: true, stats, paperBalances });
+  stats = { wins: 0, aborts: 0, totalPnl: 0 };
+  tradeHistory = [];
+  try {
+    fs.writeFileSync(HISTORY_FILE, '[]');
+  } catch (e) {}
+
+  if (req.body && req.body.resetBalances) {
+    paperBalances = {
+      bybit: Number(req.body.defaultAmount || 100),
+      okx: Number(req.body.defaultAmount || 100),
+      bingx: Number(req.body.defaultAmount || 100),
+      phemex: Number(req.body.defaultAmount || 100),
+      toobit: Number(req.body.defaultAmount || 100),
+      hyperliquid: Number(req.body.defaultAmount || 100)
+    };
+    savePaperBalances();
+  }
+
+  addLog('СБРОС', 'Статистика сделок, история транзакций и счётчик PnL обнулены.');
+  res.json({ ok: true, stats, paperBalances, tradeHistory });
 });
+
 app.get('/api/local-scanner', async (req, res) => {
 const data = await scanLocalSpreads();
 res.json({ ok: true, count: data.length, data });
