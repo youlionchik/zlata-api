@@ -127,6 +127,19 @@ if (process.env.HYPERLIQUID_WALLET_ADDRESS && process.env.HYPERLIQUID_PRIVATE_KE
     options: { defaultType: 'swap' }
   });
 }
+// Публичные клиенты без ключей для чтения стаканов в тестовом режиме (Dry-Run)
+if (!exchanges['Bybit Perp']) {
+  exchanges['Bybit Spot'] = new ccxt.bybit({ options: { defaultType: 'spot' } });
+  exchanges['Bybit Perp'] = new ccxt.bybit({ options: { defaultType: 'linear' } });
+}
+if (!exchanges['OKX Perp']) {
+  exchanges['OKX Spot'] = new ccxt.okx({ options: { defaultType: 'spot' } });
+  exchanges['OKX Perp'] = new ccxt.okx({ options: { defaultType: 'swap' } });
+}
+if (!exchanges['Hyperliquid Perp']) {
+  exchanges['Hyperliquid Spot'] = new ccxt.hyperliquid({ options: { defaultType: 'spot' } });
+  exchanges['Hyperliquid Perp'] = new ccxt.hyperliquid({ options: { defaultType: 'swap' } });
+}
 
 let botConfig = {
   active: false,
