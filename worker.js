@@ -882,6 +882,104 @@ balances[id].error = e.message;
 }
 res.json({ ok: true, dryRun: botConfig.dryRun, balances, paperBalances });
 });
+// Ручное исполнение связки по кнопке "Исполнить" из Арбитражного сканера
+app.post('/api/bot/execute-manual', async (req, res) => {
+  try {
+    const { pair, route, amountUsd } = req.body || {};
+    if (!pair || !route) return res.status(400).json({ ok: false, error: 'Не указана пара или маршрут' });
+
+    const [buyExName, sellExName] = route.split(/→|->/).map(s => s.trim());
+    const buyEx = exchanges[buyExName];
+    const sellEx = exchanges[sellExName];
+
+    if (!buyEx || !sellEx) {
+      addLog('РУЧНОЙ ВХОД', 'Биржи ' + route + ' не подключены в .env');
+      return res.json({ ok: false, error: 'Биржи не подключены в .env' });
+    }
+
+    const buySymbol = getCcxtSymbol(pair, buyExName);
+    const sellSymbol = getCcxtSymbol(pair, sellExName);
+    const tradeSizeUsd = Math.max(10, Number(amountUsd || botConfig.tradeSizeUsd || 25));
+
+    const [buyBook, sellBook] = await Promise.all([
+      buyEx.fetchOrderBook(buySymbol, 10),
+      sellEx.fetchOrderBook(sellSymbol, 10)
+    ]);
+
+    const buyCheck = calcOrderBookVWAP(buyBook.asks, tradeSizeUsd, true);
+    const sellCheck = calcOrderBookVWAP(sellBook.bids, tradeSizeUsd, false);
+
+    if (!buyCheck || !sellCheck) {
+      addLog('РУЧНОЙ ВХОД', pair + ': Недостаточно ликвидности в стакане на $' + tradeSizeUsd);
+      return res.json({ ok: false, error: 'Недостаточно ликвидности в стакане' });
+    }
+
+    const realSpreadPct = ((sellCheck.vwap - buyCheck.vwap) / buyCheck.vwap) * 100;
+    const coinAmount = Number(buyEx.amountToPrecision(buySymbol, buyCheck.totalCoins));
+    const entryFeesUsd = tradeSizeUsd * ((getExactFeePct(buyExName) + getExactFeePct(sellExName)) / 100);
+
+    if (botConfig.dryRun) {
+      activePositions.push({
+        id: Date.now(),
+        dryRun: true,
+        pair,
+        route,
+        buyExName,
+        sellExName,
+        buySymbol,
+        sellSymbol,
+        coinAmount,
+        tradeSizeUsd,
+        entryBuyPrice: buyCheck.vwap,
+        entrySellPrice: sellCheck.vwap,
+        entryFeesUsd,
+        currentSpreadPct: Number(realSpreadPct.toFixed(3)),
+        unrealizedPnl: Number((-entryFeesUsd).toFixed(3)),
+        openedAt: Date.now()
+      });
+      savePositions();
+      addLog('РУЧНОЙ ВХОД (ТЕСТ)', pair + ' (' + route + ') на $' + tradeSizeUsd + ' | Спред: +' + realSpreadPct.toFixed(2) + '%');
+      return res.json({ ok: true, mode: 'dryRun' });
+    }
+
+    addLog('РУЧНОЙ ОРДЕР', 'Исполнение ' + coinAmount + ' ' + pair + ' (' + route + ')...');
+    const [buyOrder, sellOrder] = await Promise.allSettled([
+      buyEx.createMarketBuyOrder(buySymbol, coinAmount),
+      sellEx.createMarketSellOrder(sellSymbol, coinAmount)
+    ]);
+
+    if (buyOrder.status === 'fulfilled' && sellOrder.status === 'fulfilled') {
+      activePositions.push({
+        id: Date.now(),
+        dryRun: false,
+        pair,
+        route,
+        buyExName,
+        sellExName,
+        buySymbol,
+        sellSymbol,
+        coinAmount,
+        tradeSizeUsd,
+        entryBuyPrice: Number(buyOrder.value?.average || buyCheck.vwap),
+        entrySellPrice: Number(sellOrder.value?.average || sellCheck.vwap),
+        entryFeesUsd,
+        currentSpreadPct: Number(realSpreadPct.toFixed(3)),
+        unrealizedPnl: Number((-entryFeesUsd).toFixed(3)),
+        openedAt: Date.now()
+      });
+      savePositions();
+      addLog('РУЧНОЙ ВХОД LIVE', pair + ' открыт на реальных биржах!');
+      return res.json({ ok: true, mode: 'live' });
+    }
+
+    addLog('ОШИБКА РУЧНОГО ВХОДА', pair + ': Один или оба ордера отклонены биржей.');
+    res.json({ ok: false, error: 'Ордер отклонён биржей' });
+  } catch (err) {
+    addLog('СБОЙ РУЧНОГО ВХОДА', err.message);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
 app.listen(process.env.PORT || 3001, async () => {
 const port = process.env.PORT || 3001;
 const activeMarkets = Object.keys(exchanges).join(', ') || 'нет';
